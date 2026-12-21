@@ -1,0 +1,15 @@
+# data, checkpoints, runs (numbers that matter go into docs/experiments)
+data/
+runs/
+checkpoints/
+*.gguf
+*.safetensors
+
+# own-repo eval set: built from private code, never committed
+evals/own-repo/
+
+__pycache__/
+.venv/
+*.pyc
+.ruff_cache/
+_site/

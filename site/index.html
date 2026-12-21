@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tercel: ternary fill-in-the-middle for CPU code autocomplete</title>
+  <meta name="description" content="Qwen2.5-Coder-0.5B distilled to ternary weights for fill-in-the-middle code completion on a laptop CPU. An open research notebook.">
+  <meta property="og:title" content="tercel">
+  <meta property="og:description" content="Ternary fill-in-the-middle for CPU code autocomplete. Qwen2.5-Coder-0.5B → {−1, 0, +1}, distilled on one RTX 3090.">
+  <meta property="og:image" content="https://nikolaasbender.github.io/tercel/og.png">
+  <meta property="og:url" content="https://nikolaasbender.github.io/tercel/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="glyph.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <img class="mark" src="glyph.svg" alt="" width="148" height="148">
+  <h1>tercel</h1>
+  <p class="tag">Ternary fill-in-the-middle for CPU code autocomplete.</p>
+  <p class="sub">Qwen2.5-Coder-0.5B, distilled to weights in <code>{−1, 0, +1}</code> on a single RTX 3090, to run in your editor on a laptop CPU.</p>
+  <nav>
+    <a href="https://github.com/NikolaasBender/tercel">GitHub</a>
+    <a href="https://github.com/NikolaasBender/tercel/blob/main/docs/plan.md">Plan</a>
+    <a href="https://github.com/NikolaasBender/tercel/tree/main/docs/journal">Journal</a>
+    <a href="https://github.com/NikolaasBender/tercel/blob/main/paper/claims.md">Claims</a>
+  </nav>
+  <p class="status"><span class="dot"></span> Phase 0 &amp; 1 · nothing measured yet · updated 2026-12-20</p>
+</header>
+
+<main>
+<section>
+  <h2>The bet</h2>
+  <p>The usual way to make a small code model fast on a CPU is 4-bit quantization (Q4_K_M). tercel tries another way: ternary weights, trained with <a href="https://arxiv.org/abs/2510.13998">BitNet Distillation</a>. Every attention and MLP projection becomes a BitLinear layer that is ternary in the forward pass. SubLN norms stabilize it. A bf16 teacher fine-tuned on FIM supervises it through logits and attention relations.</p>
+  <p>Microsoft never published BitDistill's training code, and no runtime serves Qwen with SubLN and ternary weights. Both get built here, in the open.</p>
+
+  <table>
+    <thead><tr><th></th><th>tercel (target)</th><th>Baseline</th></tr></thead>
+    <tbody>
+      <tr><td>Base model</td><td colspan="2">Qwen2.5-Coder-0.5B: 24 layers, hidden size 896, 151,936-token vocab, tied embeddings</td></tr>
+      <tr><td>Linear weights</td><td>ternary, ~358M params</td><td>Q4_K_M</td></tr>
+      <tr><td>Embedding table</td><td>~136M params, high precision</td><td>Q4_K_M</td></tr>
+      <tr><td>File size</td><td>~200 MB <span class="est">est.</span></td><td>~400 MB <span class="est">est.</span></td></tr>
+      <tr><td>Runs on</td><td colspan="2">XPS 13 7390, CPU only, llama-server + llama.vscode</td></tr>
+      <tr><td>Trained on</td><td colspan="2">one RTX 3090, 24 GB. Nothing rented.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Success criteria</h2>
+  <p>Fixed on 2026-12-20, before anything was measured. All are measured on the XPS against Qwen2.5-Coder-0.5B at Q4_K_M.</p>
+  <table class="criteria">
+    <thead><tr><th>Metric</th><th>Need</th><th>Q4_K_M</th><th>tercel</th></tr></thead>
+    <tbody>
+      <tr><td>SAFIM pass@1 (mean of block, control, api)</td><td>≥</td><td class="na">–</td><td class="na">–</td></tr>
+      <tr><td>Own-repo FIM exact match</td><td>≥</td><td class="na">–</td><td class="na">–</td></tr>
+      <tr><td>Unwanted-suggestion rate, abstain set</td><td>≤</td><td class="na">–</td><td class="na">–</td></tr>
+      <tr><td>Median time to suggestion, llama.vscode</td><td>≤</td><td class="na">–</td><td class="na">–</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Roadmap</h2>
+  <p>Deployment gets proven before any training. Gate 1 decides whether a warm-up is needed.</p>
+  <ol class="phases">
+    <li class="next"><b>Phase 0 · prove the pipeline</b><span>Eval harness (SAFIM, Real-FIM-Eval, own-repo, abstain), baselines, XPS latency, llama.cpp graph for Qwen2 with SubLN and ternary weights, PyTorch↔GGUF parity.</span></li>
+    <li class="next"><b>Phase 1 · data</b><span>~1.5B tokens of AST-masked FIM code, formatted exactly like llama-server <code>/infill</code> requests, 5–10% abstain examples, no Codeforces.</span></li>
+    <li class="gate"><b>Gate 0</b><span>An untrained ternary student serves <code>/infill</code> on the XPS; top-1 agreement ≥ 99%, mean KL &lt; 0.01.</span></li>
+    <li><b>Phase 2 · teacher</b><span>bf16 AST-FIM fine-tune of the 0.5B model, kept only if it beats the stock model on SAFIM.</span></li>
+    <li><b>Phase 3 · student surgery</b><span>BitLinear on q, k, v, o, gate, up, down; SubLN before o_proj and down_proj; ternary codes exported directly.</span></li>
+    <li><b>Phase 4 · distillation</b><span>L = L<sub>CE</sub> + λL<sub>LD</sub> + γL<sub>AD</sub> with chunked losses, over 0.5–1B tokens, with flip-rate tracking.</span></li>
+    <li class="gate"><b>Gate 1</b><span>Student within ~2 SAFIM points of the teacher? Pass → Phase 6. Fail → Phase 5.</span></li>
+    <li class="cond"><b>Phase 5 · warm-up</b> <i>only if Gate 1 fails</i><span>1–2B tokens of ternary next-token training on code, then distill again.</span></li>
+    <li><b>Phase 6 · ship and decide</b><span>TQ2_0 / TQ1_0 GGUF, full eval, a week of daily use in llama.vscode.</span></li>
+  </ol>
+</section>
+
+<section>
+  <h2>What gets released</h2>
+  <table>
+    <thead><tr><th>Output</th><th>Type</th><th>Phase</th></tr></thead>
+    <tbody>
+      <tr><td>llama-server backend for <a href="https://github.com/gonglinyuan/safim">SAFIM</a></td><td>Upstream PR</td><td>0</td></tr>
+      <tr><td><code>/infill</code> eval harness: SAFIM, Real-FIM-Eval, abstain, latency</td><td>New repo</td><td>0</td></tr>
+      <tr><td>Qwen2 with SubLN and ternary weights in <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a></td><td>Upstream PR</td><td>0</td></tr>
+      <tr><td><code>/infill</code> formatter and abstain sampler for <a href="https://github.com/gonglinyuan/ast_fim">ast_fim</a></td><td>Upstream PR</td><td>1</td></tr>
+      <tr><td><code>teacher-0.5b-sft</code>, an AST-FIM fine-tune</td><td>Release</td><td>2</td></tr>
+      <tr><td>SubLN conversion and direct ternary export for <a href="https://github.com/tiiuae/onebitllms">onebitllms</a></td><td>Upstream PR</td><td>3</td></tr>
+      <tr><td><b>creance</b>, an open BitDistill trainer</td><td>New repo</td><td>3–4</td></tr>
+      <tr><td>Warm-up result on code at 0.5B</td><td>Write-up</td><td>5</td></tr>
+      <tr><td><b>tercel-0.5b</b>: safetensors, GGUF, evals</td><td>Release</td><td>6</td></tr>
+      <tr><td>Qwen BitDistill support in <a href="https://github.com/microsoft/BitNet">bitnet.cpp</a></td><td>Upstream PR</td><td>6</td></tr>
+      <tr><td><a href="https://github.com/ggml-org/llama.vscode">llama.vscode</a> preset, only if tercel wins</td><td>Upstream PR</td><td>6</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Open notebook</h2>
+  <p>This is a research project and the paper gets written from its records. The plan is frozen as a pre-registration. Every deviation is logged as a decision. Every claim is written down before its evidence exists, and refuted claims stay in the ledger.</p>
+  <ul class="links">
+    <li><a href="https://github.com/NikolaasBender/tercel/blob/main/docs/plan.md">Plan of record</a> the brief, frozen 2026-12-20</li>
+    <li><a href="https://github.com/NikolaasBender/tercel/blob/main/docs/decisions.md">Decisions</a> D001…, including deviations</li>
+    <li><a href="https://github.com/NikolaasBender/tercel/tree/main/docs/journal">Journal</a> one entry per working day</li>
+    <li><a href="https://github.com/NikolaasBender/tercel/blob/main/docs/experiments/experiments-index.md">Experiments</a> E01…, protocol fixed before each run</li>
+    <li><a href="https://github.com/NikolaasBender/tercel/blob/main/paper/claims.md">Claims ledger</a> hypotheses and their status</li>
+  </ul>
+</section>
+
+<section class="name">
+  <h2>The name and the mark</h2>
+  <div class="split">
+    <svg viewBox="0 0 512 512" class="anno" aria-label="glyph annotated: left wing prefix, body middle, right wing suffix">
+      <path class="w" d="M220 146 C 186 262, 120 350, 30 432 C 122 408, 184 360, 218 318 L 201 232 Z"/>
+      <path class="w" transform="matrix(-1 0 0 1 512 0)" d="M220 146 C 186 262, 120 350, 30 432 C 122 408, 184 360, 218 318 L 201 232 Z"/>
+      <path class="m" d="M256 60 L 298 232 L 256 452 L 214 232 Z"/>
+      <text x="40" y="490">prefix · −1</text>
+      <text x="256" y="36" text-anchor="middle">middle · 0</text>
+      <text x="472" y="490" text-anchor="end">suffix · +1</text>
+    </svg>
+    <div>
+      <p>A <b>tercel</b> is a male falcon. The word comes from Latin <i>tertius</i>, "third", because he is about a third smaller than the female. So the name means ternary, smaller, and fast.</p>
+      <p>The mark is the falcon seen from below. It is also the proofreader's caret <b>‸</b>, which means <i>insert here</i>. Its three pieces are the three trits and the three parts of a FIM prompt. The amber middle is the span the model fills in.</p>
+      <p>The trainer is <b>creance</b>, the long line that holds a hawk during training before it flies free.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Apache-2.0 · built on <a href="https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B">Qwen2.5-Coder-0.5B</a> · <a href="https://github.com/NikolaasBender/tercel">github.com/NikolaasBender/tercel</a></p>
+</footer>
+</body>
+</html>

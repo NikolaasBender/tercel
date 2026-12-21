@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="currentColor" role="img" aria-label="tercel">
+  <path d="M220 146 C 186 262, 120 350, 30 432 C 122 408, 184 360, 218 318 L 201 232 Z"/>
+  <path transform="matrix(-1 0 0 1 512 0)" d="M220 146 C 186 262, 120 350, 30 432 C 122 408, 184 360, 218 318 L 201 232 Z"/>
+  <path d="M256 60 L 298 232 L 256 452 L 214 232 Z"/>
+</svg>
