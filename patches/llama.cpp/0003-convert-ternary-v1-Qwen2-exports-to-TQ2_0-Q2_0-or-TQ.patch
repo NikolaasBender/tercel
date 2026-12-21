@@ -1,0 +1,176 @@
+From f2f58ebe8105e0f33e91081178501d7dbb56504b Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Sun, 20 Dec 2026 23:23:09 -0500
+Subject: [PATCH 3/4] convert : ternary-v1 Qwen2 exports to TQ2_0/Q2_0 or
+ TQ1_0/PTQ1_0 with fp32 tensor scales
+
+A ternary-v1 export (config.json "tercel".format) stores each linear as int8 codes in
+{-1, 0, +1} plus one fp32 absmean scale. Pack the codes directly, without any float cast:
+--outtype tq2_0 uses TQ2_0 for rows that are a multiple of 256 and Q2_0 (block 64) for the
+others, --outtype tq1_0 uses TQ1_0 and PTQ1_0 (block 128). Block scales are 1 and the fp32
+scale is written as <tensor>.scale for ggml_mul_mat_ext. Qwen2.5-0.5B's hidden size 896 is not
+a multiple of 256, so TQ*_0 alone cannot hold its q/k/v/o/gate/up weights.
+
+Also add --token-embd-type to choose the token embedding type independently of --outtype
+(ternary-v1 defaults to Q8_0).
+---
+ conversion/base.py    |  6 +++
+ conversion/qwen.py    | 85 +++++++++++++++++++++++++++++++++++++++++++
+ convert_hf_to_gguf.py |  7 ++++
+ 3 files changed, 98 insertions(+)
+
+diff --git a/conversion/base.py b/conversion/base.py
+index 0b3eacea8..1a4fe7649 100644
+--- a/conversion/base.py
++++ b/conversion/base.py
+@@ -135,6 +135,7 @@ class ModelBase:
+                  fuse_gate_up_exps: bool = False,
+                  fp8_as_q8: bool = False,
+                  fuse_qkv: bool = False,
++                 token_embd_type: gguf.GGMLQuantizationType | None = None,
+                  ple_only: bool = False, no_ple: bool = False):
+         if type(self) is ModelBase or \
+                 type(self) is TextModel or \
+@@ -165,6 +166,7 @@ class ModelBase:
+         self._up_exp_buffer: dict[int, Tensor] = {}
+         self._unfusable_gate_up_layers: set[int] = set()
+         self.fuse_qkv = fuse_qkv
++        self.token_embd_type = token_embd_type
+         self._q_buffer: dict[int, Tensor] = {}
+         self._k_buffer: dict[int, Tensor] = {}
+         self._v_buffer: dict[int, Tensor] = {}
+@@ -1275,6 +1277,10 @@ class ModelBase:
+         # Force FP8-original tensors to Q8_0 when requested; Q8_0 is faster than F16/BF16.
+         if self._fp8_as_q8 and name in self._fp8_dequantized and n_dims >= 2:
+             return gguf.GGMLQuantizationType.Q8_0
++        if self.token_embd_type is not None and n_dims >= 2 and any(
++                self.match_model_tensor_name(new_name, key, bid)
++                for key in (gguf.MODEL_TENSOR.TOKEN_EMBD, gguf.MODEL_TENSOR.OUTPUT)):
++            return self.token_embd_type
+         return False
+ 
+     # some models need extra generated tensors (like rope_freqs)
+diff --git a/conversion/qwen.py b/conversion/qwen.py
+index d34adb273..ddf1350d9 100644
+--- a/conversion/qwen.py
++++ b/conversion/qwen.py
+@@ -76,6 +76,91 @@ class Qwen2Model(TextModel):
+     def set_gguf_parameters(self):
+         super().set_gguf_parameters()
+         self._try_set_pooling_type()
++        if self._is_ternary_v1():
++            # the student was trained with per-token absmax int8 activations; reproduce them at inference
++            # (override with --override-kv qwen2.activation_int8_per_token=bool:false to use ggml's own
++            # per-block activation quantization only)
++            self.gguf_writer.add_activation_int8_per_token(True)
++
++    # BitDistill-style ternary students ("ternary-v1" export): every q/k/v/o/gate/up/down linear is stored as
++    # int8 codes in {-1, 0, +1} plus one fp32 absmean scale per tensor, and each layer has SubLN weights.
++    # The codes are packed losslessly into a ternary GGML type with block scale d = 1 and the fp32 scale is
++    # written as the per-tensor "<name>.scale" that ggml_mul_mat_ext applies, so nothing is rounded through
++    # bf16/fp16 on the way.
++    _TERNARY_V1_LINEARS = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
++                           "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
++    _TERNARY_V1_EXPECTED = {
++        "subln": True,
++        "weight_quant": "absmean-ternary-per-tensor",
++        "act_quant": "absmax-int8-per-token",
++    }
++
++    def _is_ternary_v1(self) -> bool:
++        return (self.hparams.get("tercel") or {}).get("format") == "ternary-v1"
++
++    def _ternary_v1_types(self) -> tuple[gguf.GGMLQuantizationType, gguf.GGMLQuantizationType] | None:
++        # (type for rows that are a multiple of 256, type for the other rows); both store {-1, 0, +1} exactly
++        return {
++            gguf.LlamaFileType.MOSTLY_TQ2_0: (gguf.GGMLQuantizationType.TQ2_0, gguf.GGMLQuantizationType.Q2_0),
++            gguf.LlamaFileType.MOSTLY_TQ1_0: (gguf.GGMLQuantizationType.TQ1_0, gguf.GGMLQuantizationType.PTQ1_0),
++        }.get(self.ftype)
++
++    def _prepare_ternary_v1(self):
++        cfg = self.hparams["tercel"]
++        for key, want in self._TERNARY_V1_EXPECTED.items():
++            if cfg.get(key) != want:
++                raise ValueError(f"ternary-v1: unsupported tercel.{key}={cfg.get(key)!r} (expected {want!r})")
++
++        types = self._ternary_v1_types()
++        for bid in range(self.block_count):
++            for lin in self._TERNARY_V1_LINEARS:
++                base = f"model.layers.{bid}.{lin}"
++                codes_t = LazyTorchTensor.to_eager(self.model_tensors.pop(f"{base}.weight_codes")())
++                scale_t = LazyTorchTensor.to_eager(self.model_tensors.pop(f"{base}.weight_scale")())
++                if codes_t.dtype != torch.int8 or codes_t.ndim != 2:
++                    raise ValueError(f"{base}.weight_codes: expected 2D int8, got {codes_t.dtype} {tuple(codes_t.shape)}")
++                if scale_t.dtype != torch.float32 or scale_t.numel() != 1:
++                    raise ValueError(f"{base}.weight_scale: expected one float32, got {scale_t.dtype} {tuple(scale_t.shape)}")
++                codes = codes_t.numpy()
++                if not np.isin(codes, (-1, 0, 1)).all():
++                    raise ValueError(f"{base}.weight_codes: values outside {{-1, 0, +1}}")
++                scale = float(scale_t.item())
++                if not (np.isfinite(scale) and scale > 0):
++                    raise ValueError(f"{base}.weight_scale: invalid scale {scale}")
++
++                if types is None:
++                    # non-ternary output types: hand the exact fp32 dequantized weight to the regular path
++                    self.model_tensors[f"{base}.weight"] = lambda c=codes_t, s=scale_t: c.float() * s.float()
++                    continue
++
++                n_in = codes.shape[1]
++                qtype = next((t for t in types if n_in % gguf.GGML_QUANT_SIZES[t][0] == 0), None)
++                if qtype is None:
++                    raise ValueError(f"{base}: input size {n_in} fits none of {[t.name for t in types]}")
++                # with values in {-1, 0, +1} every non-zero block gets d = max|x| = 1, so the codes pack exactly
++                raw = gguf.quants.quantize(codes.astype(np.float32), qtype)
++                if not np.array_equal(gguf.quants.dequantize(raw, qtype), codes.astype(np.float32)):
++                    raise AssertionError(f"{base}: {qtype.name} round trip of the ternary codes is not exact")
++
++                new_name = self.map_tensor_name(f"{base}.weight")
++                logger.info(f"{new_name}: ternary-v1 int8 codes --> {qtype.name}, shape = {{{n_in}, {codes.shape[0]}}}, scale = {scale:.8g}")
++                self.gguf_writer.add_tensor(new_name, raw, raw_dtype=qtype)
++                self._write_scale_tensor(new_name.removesuffix(".weight") + ".scale", scale_t.reshape(1))
++
++        leftover = [n for n in self.model_tensors if n.endswith((".weight_codes", ".weight_scale"))]
++        if leftover:
++            raise ValueError(f"ternary-v1: unexpected ternary tensors {leftover[:4]}")
++
++    def prepare_tensors(self):
++        if self._is_ternary_v1():
++            self._prepare_ternary_v1()
++        super().prepare_tensors()
++
++    def tensor_force_quant(self, name: str, new_name: str, bid: int | None, n_dims: int) -> gguf.GGMLQuantizationType | bool:
++        if self._is_ternary_v1() and self.token_embd_type is None and self._ternary_v1_types() is not None \
++                and self.match_model_tensor_name(new_name, gguf.MODEL_TENSOR.TOKEN_EMBD, bid):
++            return gguf.GGMLQuantizationType.Q8_0  # tied embedding / LM head stays 8-bit by default
++        return super().tensor_force_quant(name, new_name, bid, n_dims)
+ 
+     def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
+         if self.hf_arch == "Qwen2Model":
+diff --git a/convert_hf_to_gguf.py b/convert_hf_to_gguf.py
+index 254c5fa3f..bc269b89e 100755
+--- a/convert_hf_to_gguf.py
++++ b/convert_hf_to_gguf.py
+@@ -170,6 +170,11 @@ def parse_args() -> argparse.Namespace:
+         "--fuse-qkv", action="store_true",
+         help="Fuse separate Q, K, V weight tensors into a single QKV tensor.",
+     )
++    parser.add_argument(
++        "--token-embd-type", type=str, choices=["f32", "f16", "bf16", "q8_0"], default=None,
++        help="type of the token embedding (and output) tensor, overriding the --outtype default for it; "
++             "ternary outtypes (tq1_0, tq2_0) otherwise keep it at F16, or Q8_0 for ternary-v1 exports",
++    )
+     parser.add_argument(
+         "--target-model-dir", type=str, default=None,
+         help=(
+@@ -327,6 +332,8 @@ def main() -> None:
+                                      fuse_gate_up_exps=args.fuse_gate_up_exps,
+                                      fp8_as_q8=args.fp8_as_q8,
+                                      fuse_qkv=args.fuse_qkv,
++                                     token_embd_type=None if args.token_embd_type is None else
++                                     gguf.GGMLQuantizationType[args.token_embd_type.upper()],
+                                      ple_only=args.ple_only, no_ple=args.no_ple,
+                                      )
+ 
+-- 
+2.48.1
+

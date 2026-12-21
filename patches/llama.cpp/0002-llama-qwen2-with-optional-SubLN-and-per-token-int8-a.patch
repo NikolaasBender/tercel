@@ -1,0 +1,213 @@
+From 0697d78ea839eabe681d0e4ab3d2d069d2e2ccfb Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Sun, 20 Dec 2026 23:23:09 -0500
+Subject: [PATCH 2/4] llama : qwen2 with optional SubLN and per-token int8
+ activation quantization
+
+When blk.N.attn_sub_norm / blk.N.ffn_sub_norm are present, the qwen2 graph applies an RMSNorm
+to the attention output before wo and to the gated FFN product before ffn_down, as the bitnet
+graph does. Stock Qwen2 models do not have these tensors and build the same graph as before.
+
+qwen2.activation_int8_per_token (default false) adds the BitNet b1.58 per-token absmax int8
+fake quantization of the inputs of q/k/v, o, gate/up and down, built from existing ops, so a
+ternary student runs with the activation numerics it was trained with.
+---
+ src/llama-arch.cpp        |  1 +
+ src/llama-arch.h          |  1 +
+ src/llama-hparams.h       |  3 ++
+ src/llama-model-saver.cpp |  1 +
+ src/models/qwen2.cpp      | 99 +++++++++++++++++++++++++++++++++++----
+ 5 files changed, 96 insertions(+), 9 deletions(-)
+
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index a403a4525..5b311590b 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -281,6 +281,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+     { LLM_KV_FINAL_LOGIT_SOFTCAPPING,           "%s.final_logit_softcapping"           },
+     { LLM_KV_FINAL_LOGIT_SIGMOID_CAPPING,       "%s.final_logit_sigmoid_capping"       },
+     { LLM_KV_SWIN_NORM,                         "%s.swin_norm"                         },
++    { LLM_KV_ACTIVATION_INT8_PER_TOKEN,         "%s.activation_int8_per_token"         },
+     { LLM_KV_RESCALE_EVERY_N_LAYERS,            "%s.rescale_every_n_layers"            },
+     { LLM_KV_TIME_MIX_EXTRA_DIM,                "%s.time_mix_extra_dim"                },
+     { LLM_KV_TIME_DECAY_EXTRA_DIM,              "%s.time_decay_extra_dim"              },
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index 196b0a6ab..74abe48a2 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -285,6 +285,7 @@ enum llm_kv {
+     LLM_KV_FINAL_LOGIT_SOFTCAPPING,
+     LLM_KV_FINAL_LOGIT_SIGMOID_CAPPING,
+     LLM_KV_SWIN_NORM,
++    LLM_KV_ACTIVATION_INT8_PER_TOKEN,
+     LLM_KV_RESCALE_EVERY_N_LAYERS,
+     LLM_KV_TIME_MIX_EXTRA_DIM,
+     LLM_KV_TIME_DECAY_EXTRA_DIM,
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index fcaef3fe2..93daf8c34 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -67,6 +67,9 @@ struct llama_hparams {
+     bool swin_norm;
+     bool norm_before_residual = false;
+     bool norm_before_fc       = false;
++    // BitNet b1.58-style per-token absmax int8 fake quantization of the inputs of the ternary linears,
++    // reproducing the numerics the model was trained with (qwen2 with SubLN)
++    bool act_int8_per_token = false;
+ 
+     uint32_t n_ctx_train; // context size the model was trained on
+     uint32_t n_embd;
+diff --git a/src/llama-model-saver.cpp b/src/llama-model-saver.cpp
+index 397897f09..0ee259ed2 100644
+--- a/src/llama-model-saver.cpp
++++ b/src/llama-model-saver.cpp
+@@ -240,6 +240,7 @@ void llama_model_saver::add_kv_from_model() {
+     add_kv(LLM_KV_ROUTER_HIDDEN_SIZE,                hparams.n_router_hidden);
+     add_kv(LLM_KV_FINAL_LOGIT_SOFTCAPPING,           hparams.f_final_logit_softcapping);
+     add_kv(LLM_KV_SWIN_NORM,                         hparams.swin_norm);
++    add_kv(LLM_KV_ACTIVATION_INT8_PER_TOKEN,         hparams.act_int8_per_token);
+     add_kv(LLM_KV_RESCALE_EVERY_N_LAYERS,            hparams.rescale_every_n_layers);
+     add_kv(LLM_KV_TIME_MIX_EXTRA_DIM,                hparams.time_mix_extra_dim);
+     add_kv(LLM_KV_TIME_DECAY_EXTRA_DIM,              hparams.time_decay_extra_dim);
+diff --git a/src/models/qwen2.cpp b/src/models/qwen2.cpp
+index 7846a5960..133cdb8d2 100644
+--- a/src/models/qwen2.cpp
++++ b/src/models/qwen2.cpp
+@@ -1,7 +1,24 @@
+ #include "models.h"
+ 
++#include <cfloat>
++
++// BitNet b1.58 activation fake quantization, per token (row), exactly as in training:
++//   g = max(max_j |x_j|, 1e-5),  x_q = clamp(round(x * (127 / g)), -128, 127) * (g / 127)
++// (ggml_round rounds halves away from zero, torch.round to even; they differ only on exact .5 ties)
++static ggml_tensor * build_act_int8_per_token(ggml_context * ctx, ggml_tensor * x) {
++    x = ggml_cont(ctx, x);
++    const int64_t n = x->ne[0];
++    ggml_tensor * g = ggml_pool_1d(ctx, ggml_abs(ctx, x), GGML_OP_POOL_MAX, n, n, 0); // [1, n_tokens]
++    g = ggml_clamp(ctx, g, 1e-5f, FLT_MAX);
++    ggml_tensor * c = ggml_scale_bias(ctx, g, 0.0f, 127.0f); // 127, broadcastable like g
++    ggml_tensor * q = ggml_mul(ctx, x, ggml_div(ctx, c, g));
++    q = ggml_clamp(ctx, ggml_round(ctx, q), -128.0f, 127.0f);
++    return ggml_mul(ctx, q, ggml_div(ctx, g, c));
++}
++
+ void llama_model_qwen2::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
++    ml.get_key(LLM_KV_ACTIVATION_INT8_PER_TOKEN,   hparams.act_int8_per_token, false);
+ 
+     switch (hparams.n_layer()) {
+         case 24: type = hparams.n_embd == 1024 ? LLM_TYPE_0_5B : LLM_TYPE_1B; break;
+@@ -43,6 +60,16 @@ void llama_model_qwen2::load_arch_tensors(llama_model_loader &) {
+         layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd,   n_ff}, 0);
+         layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {  n_ff, n_embd}, 0);
+         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd,   n_ff}, 0);
++
++        // optional BitNet-style SubLN (BitDistill ternary students): RMSNorm on the input of wo and of ffn_down
++        layer.attn_sub_norm = create_tensor(tn(LLM_TENSOR_ATTN_SUB_NORM, "weight", i), {n_embd}, TENSOR_NOT_REQUIRED);
++        layer.ffn_sub_norm  = create_tensor(tn(LLM_TENSOR_FFN_SUB_NORM,  "weight", i), {n_ff},   TENSOR_NOT_REQUIRED);
++        if ((layer.attn_sub_norm == nullptr) != (layer.ffn_sub_norm == nullptr)) {
++            throw std::runtime_error(format("qwen2: layer %d has only one of attn_sub_norm / ffn_sub_norm", i));
++        }
++        if (hparams.act_int8_per_token && layer.attn_sub_norm == nullptr) {
++            throw std::runtime_error("qwen2: activation_int8_per_token needs the SubLN tensors");
++        }
+     }
+ }
+ 
+@@ -77,6 +104,11 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+                 LLM_NORM_RMS, il);
+         cb(cur, "attn_norm", il);
+ 
++        if (hparams.act_int8_per_token) {
++            cur = build_act_int8_per_token(ctx0, cur);
++            cb(cur, "attn_in_q8", il);
++        }
++
+         // self-attention
+         {
+             // compute Q and K and RoPE them
+@@ -90,9 +122,31 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+             cb(Kcur, "Kcur", il);
+             cb(Vcur, "Vcur", il);
+ 
+-            cur = build_attn(inp_attn,
+-                    model.layers[il].wo, model.layers[il].wo_b,
+-                    Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
++            if (model.layers[il].attn_sub_norm) {
++                cur = build_attn(inp_attn,
++                        NULL, NULL,
++                        Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
++
++                cur = build_norm(cur,
++                        model.layers[il].attn_sub_norm, NULL,
++                        LLM_NORM_RMS, il);
++                cb(cur, "attn_sub_norm", il);
++
++                if (hparams.act_int8_per_token) {
++                    cur = build_act_int8_per_token(ctx0, cur);
++                    cb(cur, "wo_in_q8", il);
++                }
++
++                cur = build_lora_mm(model.layers[il].wo, cur);
++                if (model.layers[il].wo_b) {
++                    cur = ggml_add(ctx0, cur, model.layers[il].wo_b);
++                }
++                cb(cur, "attn_out", il);
++            } else {
++                cur = build_attn(inp_attn,
++                        model.layers[il].wo, model.layers[il].wo_b,
++                        Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
++            }
+         }
+         if (il == n_layer - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+@@ -107,12 +161,39 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+                 LLM_NORM_RMS, il);
+         cb(cur, "ffn_norm", il);
+ 
+-        cur = build_ffn(cur,
+-                model.layers[il].ffn_up,   NULL,
+-                model.layers[il].ffn_gate, NULL,
+-                model.layers[il].ffn_down, NULL,
+-                NULL,
+-                LLM_FFN_SILU, LLM_FFN_PAR, il);
++        if (hparams.act_int8_per_token) {
++            cur = build_act_int8_per_token(ctx0, cur);
++            cb(cur, "ffn_in_q8", il);
++        }
++
++        if (model.layers[il].ffn_sub_norm) {
++            cur = build_ffn(cur,
++                    model.layers[il].ffn_up,   NULL,
++                    model.layers[il].ffn_gate, NULL,
++                    NULL,                      NULL,
++                    NULL,
++                    LLM_FFN_SILU, LLM_FFN_PAR, il);
++            cb(cur, "ffn_sub_out", il);
++
++            cur = build_norm(cur,
++                    model.layers[il].ffn_sub_norm, NULL,
++                    LLM_NORM_RMS, il);
++            cb(cur, "ffn_sub_norm", il);
++
++            if (hparams.act_int8_per_token) {
++                cur = build_act_int8_per_token(ctx0, cur);
++                cb(cur, "ffn_down_in_q8", il);
++            }
++
++            cur = build_lora_mm(model.layers[il].ffn_down, cur);
++        } else {
++            cur = build_ffn(cur,
++                    model.layers[il].ffn_up,   NULL,
++                    model.layers[il].ffn_gate, NULL,
++                    model.layers[il].ffn_down, NULL,
++                    NULL,
++                    LLM_FFN_SILU, LLM_FFN_PAR, il);
++        }
+         cb(cur, "ffn_out", il);
+ 
+         cur = ggml_add(ctx0, cur, ffn_inp);
+-- 
+2.48.1
+

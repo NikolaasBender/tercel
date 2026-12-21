@@ -1,0 +1,31 @@
+{
+  "_doc": "E04 parity runs (docs/experiments/E04-parity.md). scripts/parity.py --config configs/parity_e04.json --variant <name>. Paths are relative to the repo root; GGUFs are (re)built from the export with the fork's converter when missing.",
+  "export": "checkpoints/dummy-student-v1",
+  "prompts": "configs/parity_prompts.jsonl",
+  "reference": {"device": "cpu", "threads": 16, "dtype": "float32", "allow_tf32": false},
+  "llama": {"tree": "tercel", "ctx": 4096, "batch": 4096, "ubatch": 1024, "threads": 16, "cache_type": "f16", "flash_attn": "auto"},
+  "thresholds": {"top1_agreement_min": 0.99, "mean_kl_max": 0.01},
+  "variants": {
+    "tq2_0-q8emb-cpu": {"gguf": "checkpoints/gguf/dummy-student-v1-tq2_0.gguf", "convert": ["--outtype", "tq2_0"], "backend": "cpu"},
+    "tq2_0-q8emb-cuda": {"gguf": "checkpoints/gguf/dummy-student-v1-tq2_0.gguf", "convert": ["--outtype", "tq2_0"], "backend": "cuda"},
+    "tq1_0-q8emb-cpu": {"gguf": "checkpoints/gguf/dummy-student-v1-tq1_0.gguf", "convert": ["--outtype", "tq1_0"], "backend": "cpu"},
+    "tq2_0-f16emb-cpu": {"gguf": "checkpoints/gguf/dummy-student-v1-tq2_0-f16emb.gguf", "convert": ["--outtype", "tq2_0", "--token-embd-type", "f16"], "backend": "cpu"},
+    "tq2_0-f32emb-cpu": {"gguf": "checkpoints/gguf/dummy-student-v1-tq2_0-f32emb.gguf", "convert": ["--outtype", "tq2_0", "--token-embd-type", "f32"], "backend": "cpu"},
+    "f32-cpu": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu"},
+    "diag-f32-cpu-refnoaq": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "ref_act_quant": "none"},
+    "diag-tq2_0-q8emb-cpu-refnoaq": {"gguf": "checkpoints/gguf/dummy-student-v1-tq2_0.gguf", "convert": ["--outtype", "tq2_0"], "backend": "cpu", "ref_act_quant": "none"},
+    "diag-f32-cpu-refnoaq-kvf32": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "ref_act_quant": "none", "llama": {"cache_type": "f32", "override_kv": ["qwen2.activation_int8_per_token=bool:false"]}},
+    "diag-f32-cpu-kvf32": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "llama": {"cache_type": "f32", "override_kv": ["qwen2.activation_int8_per_token=bool:true"]}},
+    "diag-f32-cpu-aq": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "llama": {"override_kv": ["qwen2.activation_int8_per_token=bool:true"]}},
+    "diag-f32-cpu-refnoaq-kvf32-faoff": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "ref_act_quant": "none", "llama": {"cache_type": "f32", "flash_attn": "off", "override_kv": ["qwen2.activation_int8_per_token=bool:false"]}},
+    "diag-f32-cpu-aq-kvf32-faoff": {"gguf": "checkpoints/gguf/dummy-student-v1-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "llama": {"cache_type": "f32", "flash_attn": "off", "override_kv": ["qwen2.activation_int8_per_token=bool:true"]}},
+    "diag-stock-f32-cpu": {"export": "/home/nick/.cache/huggingface/hub/models--Qwen--Qwen2.5-Coder-0.5B/snapshots/8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301", "reference": "hf", "gguf": "checkpoints/gguf/qwen2.5-coder-0.5b-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu"},
+    "diag-stock-f32-cpu-kvf32-faoff": {"export": "/home/nick/.cache/huggingface/hub/models--Qwen--Qwen2.5-Coder-0.5B/snapshots/8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301", "reference": "hf", "gguf": "checkpoints/gguf/qwen2.5-coder-0.5b-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "llama": {"cache_type": "f32", "flash_attn": "off"}},
+    "e03-tq2_0-q8emb-cpu": {"export": "runs/e03/bench_distill_30min/d2048_mb8_30min/student-ternary-v1", "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf", "convert": ["--outtype", "tq2_0"], "backend": "cpu"},
+    "e03-tq2_0-q8emb-cpu-aqoff": {"export": "runs/e03/bench_distill_30min/d2048_mb8_30min/student-ternary-v1", "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf", "convert": ["--outtype", "tq2_0"], "backend": "cpu", "llama": {"override_kv": ["qwen2.activation_int8_per_token=bool:false"]}},
+    "e03-tq1_0-q8emb-cpu": {"export": "runs/e03/bench_distill_30min/d2048_mb8_30min/student-ternary-v1", "gguf": "checkpoints/gguf/e03-student-tq1_0.gguf", "convert": ["--outtype", "tq1_0"], "backend": "cpu"},
+    "e03-tq2_0-f16emb-cpu": {"export": "runs/e03/bench_distill_30min/d2048_mb8_30min/student-ternary-v1", "gguf": "checkpoints/gguf/e03-student-tq2_0-f16emb.gguf", "convert": ["--outtype", "tq2_0", "--token-embd-type", "f16"], "backend": "cpu"},
+    "e03-tq2_0-q8emb-cuda": {"export": "runs/e03/bench_distill_30min/d2048_mb8_30min/student-ternary-v1", "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf", "convert": ["--outtype", "tq2_0"], "backend": "cuda"},
+    "e03-f32-cpu-exact": {"export": "runs/e03/bench_distill_30min/d2048_mb8_30min/student-ternary-v1", "gguf": "checkpoints/gguf/e03-student-f32.gguf", "convert": ["--outtype", "f32"], "backend": "cpu", "llama": {"cache_type": "f32", "flash_attn": "off"}}
+  }
+}

@@ -1,0 +1,71 @@
+From 2816c00b6354c14c2f39dd87133fb688cf4f5f71 Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Sun, 20 Dec 2026 23:23:09 -0500
+Subject: [PATCH 1/4] gguf-py : optional SubLN tensors and
+ activation_int8_per_token key for qwen2
+
+BitDistill-style ternary students of Qwen2 add a BitNet SubLN (RMSNorm) before o_proj and
+down_proj. Map their HF names (self_attn.sub_norm, mlp.sub_norm) to the existing
+ATTN_SUB_NORM / FFN_SUB_NORM tensors, allow them on QWEN2, and add the
+{arch}.activation_int8_per_token key that declares per-token absmax int8 activations.
+---
+ gguf-py/gguf/constants.py      | 3 +++
+ gguf-py/gguf/gguf_writer.py    | 3 +++
+ gguf-py/gguf/tensor_mapping.py | 2 ++
+ 3 files changed, 8 insertions(+)
+
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index 1ab6ae9aa..3c77bcb24 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -149,6 +149,7 @@ class Keys:
+         FINAL_LOGIT_SOFTCAPPING           = "{arch}.final_logit_softcapping"
+         FINAL_LOGIT_SIGMOID_CAPPING       = "{arch}.final_logit_sigmoid_capping"
+         SWIN_NORM                         = "{arch}.swin_norm"
++        ACTIVATION_INT8_PER_TOKEN         = "{arch}.activation_int8_per_token"
+         RESCALE_EVERY_N_LAYERS            = "{arch}.rescale_every_n_layers"
+         TIME_MIX_EXTRA_DIM                = "{arch}.time_mix_extra_dim"
+         TIME_DECAY_EXTRA_DIM              = "{arch}.time_decay_extra_dim"
+@@ -3466,6 +3467,8 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.FFN_GATE,
+         MODEL_TENSOR.FFN_DOWN,
+         MODEL_TENSOR.FFN_UP,
++        MODEL_TENSOR.ATTN_SUB_NORM,  # optional: BitNet-style SubLN (ternary BitDistill students)
++        MODEL_TENSOR.FFN_SUB_NORM,   # optional: BitNet-style SubLN (ternary BitDistill students)
+     ],
+     MODEL_ARCH.DREAM: [
+         MODEL_TENSOR.TOKEN_EMBD,
+diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
+index 6c46a1dc6..580d9105d 100644
+--- a/gguf-py/gguf/gguf_writer.py
++++ b/gguf-py/gguf/gguf_writer.py
+@@ -962,6 +962,9 @@ class GGUFWriter:
+     def add_swin_norm(self, value: bool) -> None:
+         self.add_bool(Keys.LLM.SWIN_NORM.format(arch=self.arch), value)
+ 
++    def add_activation_int8_per_token(self, value: bool) -> None:
++        self.add_bool(Keys.LLM.ACTIVATION_INT8_PER_TOKEN.format(arch=self.arch), value)
++
+     def add_rescale_every_n_layers(self, count: int) -> None:
+         self.add_uint32(Keys.LLM.RESCALE_EVERY_N_LAYERS.format(arch=self.arch), count)
+ 
+diff --git a/gguf-py/gguf/tensor_mapping.py b/gguf-py/gguf/tensor_mapping.py
+index 493b39207..14dadf434 100644
+--- a/gguf-py/gguf/tensor_mapping.py
++++ b/gguf-py/gguf/tensor_mapping.py
+@@ -1569,10 +1569,12 @@ class TensorNameMap:
+ 
+         MODEL_TENSOR.ATTN_SUB_NORM: (
+             "model.layers.{bid}.self_attn.inner_attn_ln",  # bitnet
++            "model.layers.{bid}.self_attn.sub_norm",       # qwen2 ternary-v1 (BitDistill SubLN)
+         ),
+ 
+         MODEL_TENSOR.FFN_SUB_NORM: (
+             "model.layers.{bid}.mlp.ffn_layernorm",  # bitnet
++            "model.layers.{bid}.mlp.sub_norm",       # qwen2 ternary-v1 (BitDistill SubLN)
+         ),
+ 
+         MODEL_TENSOR.DEC_ATTN_NORM: (
+-- 
+2.48.1
+

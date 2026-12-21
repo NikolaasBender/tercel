@@ -1,0 +1,136 @@
+# llama.cpp support for BitDistill-style ternary Qwen2 students: design note
+
+Status: spike implemented on branch `tercel/qwen2-subln-ternary` (patches in
+[patches/llama.cpp/](../patches/llama.cpp/)), on top of upstream `6a72ead81` (2026-12-20). This note is the
+starting point for the upstream design discussion the plan calls for before any PR
+([plan, Open-source outputs](plan.md#open-source-outputs)). Nothing has been posted upstream.
+
+## What has to run
+
+A ternary student in the `ternary-v1` export format (contract C1): stock Qwen2 (tied embedding, q/k/v
+biases) where every q/k/v/o/gate/up/down linear is a BitLinear and each layer gains two SubLN RMSNorms:
+
+- `W = scale · codes`, codes ∈ {−1, 0, +1} (int8 in the export), one fp32 absmean scale per tensor;
+- `attn_sub_norm` (RMSNorm, eps = `rms_norm_eps`) on the attention output before `o_proj`;
+- `ffn_sub_norm` on `act(gate(x)) · up(x)` before `down_proj`;
+- training quantizes the input of every BitLinear per token: `g = max|x|`, `x_q = clamp(round(x·127/g), −128, 127)·g/127`.
+
+## What upstream already has (at `6a72ead81`)
+
+| Piece | Where | Relevance |
+| --- | --- | --- |
+| `bitnet` arch with `attn_sub_norm` / `ffn_sub_norm` | `src/models/bitnet.cpp` | The SubLN wiring to copy: norm between attention and `wo`, between the gated FFN product and `ffn_down`. No q/k/v biases, no per-token activation quantizer. |
+| TQ1_0 (1.69 bpw), TQ2_0 (2.06 bpw) | PR #8151 | Ternary with one fp16 scale per **256** values. |
+| Q2_0 (2.25 bpw, block 64) | PR #24448 | Values {−1, 0, +1, +2}·d; holds ternary exactly. AVX2 and CUDA (MMQ/MMVQ) kernels. |
+| PTQ1_0 (1.75 bpw, block 128) | PR #29672 | Base-3 ternary at group 128. Generic C only on x86, no CUDA. |
+| Optional per-tensor weight scale `<tensor>.scale` | `ggml_mul_mat_ext`, `llama_model::create_tensor` | Any matmul weight may carry a scalar (or per-row) fp32 scale, applied to the matmul output on CPU and CUDA. Made for NVFP4/FP8, works for any type. |
+
+## Decision 1: architecture, a new arch or optional tensors on `qwen2`
+
+| | A. New arch (e.g. `qwen2-bitnet`) | B. Optional `attn_sub_norm`/`ffn_sub_norm` on `qwen2` (spike) | C. Extend `bitnet` with biases |
+| --- | --- | --- | --- |
+| Code | New `src/models/*.cpp`, arch enum, name table, gguf-py arch + tensor list, converter class; mostly a copy of `qwen2.cpp` | ~40 lines in `qwen2.cpp` (two `TENSOR_NOT_REQUIRED` tensors and two `if`s in the graph), two tensor-list entries and two name mappings in gguf-py | Biases and a Qwen converter path in `bitnet.cpp`; the arch name then says nothing about the base model |
+| Stock Qwen2 models | Untouched | Same graph when the tensors are absent; verified bit-identical logits (E04 regression) | Untouched |
+| Old llama.cpp builds reading a student GGUF | Fail: unknown architecture | Fail: `done_getting_tensors: wrong number of tensors` (the loader rejects unused tensors), so no silent garbage | Fail as for B (extra bias tensors) |
+| Tooling keyed on the arch name (chat templates, FIM token detection, `--fim-qwen-*` presets, llama.vscode) | Must learn a new name | Works unchanged: it is a `qwen2` model | Treated as BitNet, not Qwen |
+| Scope creep | Natural home for other BitNet-specific numerics (activation quantizer) | Each BitNet feature becomes another optional branch in a widely used arch | Mixes two model families |
+| Generality | One arch per base model (Qwen2, Qwen3, Llama, ...) if BitDistill spreads | The same two optional tensors can be added to any arch the same way | One arch for all BitNet students, but then it needs every base model's quirks |
+
+**Spike choice: B.** It is the smallest change, keeps `/infill` and every Qwen-specific code path
+(FIM tokens, presets, tokenizer pre-processing) working because the model stays `qwen2`, and its regression
+risk is checkable bit for bit. Its weakness is upstream taste: maintainers may not want BitNet options
+accumulating in `qwen2`. If the activation quantizer below has to stay in the graph, A becomes more
+attractive, since that is BitNet-specific behaviour rather than an optional norm. Question 1 for the
+discussion: which do maintainers prefer, and would they rather have a generic "SubLN" option shared by
+several archs?
+
+## Decision 2: storing the ternary weights
+
+The plan said TQ2_0 (and TQ1_0 as an option). **That does not fit Qwen2.5-Coder-0.5B:** its hidden size is
+896 = 3.5 × 256, so TQ1_0/TQ2_0 (block 256 along the input dimension) only fit `ffn_down` (input 4864 =
+19 × 256). q/k/v/o/gate/up all have 896 inputs. `llama-quantize` silently falls back to **Q4_0** for such
+tensors (`fallback_type_for` in `src/llama-quant.cpp`), and Q4_0's quantizer does not preserve {−s, 0, +s}:
+with `d = max/−8` one sign maps to ±8·d = ±s and the other to ∓7·d = ∓0.875·s. A BitNet-style model
+quantized the usual way (`convert --outtype f16` then `llama-quantize TQ2_0`) would therefore run with
+corrupted weights in 6 of its 7 linears per layer. The same block-size rule rules out a Q6_K embedding
+(it falls back to Q8_0).
+
+What the spike converter does instead (`--outtype tq2_0` / `tq1_0` on a `ternary-v1` export):
+
+| `--outtype` | rows that are a multiple of 256 | other rows | bpw (0.5B: q/k/v/o/gate/up, down) |
+| --- | --- | --- | --- |
+| `tq2_0` | TQ2_0 | Q2_0 (block 64) | 2.25, 2.06 |
+| `tq1_0` | TQ1_0 | PTQ1_0 (block 128) | 1.75, 1.69 |
+
+- Codes are packed straight from the int8 codes with block scale d = 1 (exact in fp16); the converter
+  asserts the round trip is exact. Nothing goes through bf16 or fp16.
+- The fp32 absmean scale is written as `<tensor>.scale` (F32, one value) and applied by `ggml_mul_mat_ext`.
+  Folding it into the fp16 block scales instead would round it by up to 2⁻¹¹ relative.
+- q/k/v biases, all norms and SubLN weights stay F32; the tied embedding is Q8_0 by default
+  (`--token-embd-type {f32,f16,bf16,q8_0}` overrides it; F16/F32 are for parity diagnostics).
+- For other outtypes (`f32`, `f16`, ...) the converter hands `scale · codes` (computed in fp32) to the
+  normal path: an F32 GGUF of a student is an exact reference that isolates activation quantization.
+- Dummy-student GGUF size with `tq2_0` + Q8_0 embedding: 249.6 MB (244 MiB on disk), of which the
+  embedding is ~144 MB. The plan's ~200 MB estimate assumed 2 bpw everywhere and a smaller embedding.
+
+Alternatives considered: zero-padding the 896 inputs to 1024 so TQ2_0 fits (14% more weight memory and
+compute on six tensors, extra `ggml_pad` ops, GGUF shapes no longer match HF); Q4_0 written with
+`d = s/7` (exact, but 4.5 bpw); a new 896-friendly ternary type (block 32 or 64 with base-3 packing).
+Question 2 for the discussion: is Q2_0 the accepted home for ternary rows that are not multiples of 256,
+and should `llama-quantize` learn to pick Q2_0/PTQ1_0 rather than Q4_0 as the TQ fallback? PTQ1_0 also
+needs x86 SIMD kernels before TQ1_0 models of this shape are fast.
+
+## Decision 3: activation quantization
+
+Training quantizes each BitLinear input per token over the whole row (896 or 4864 values) to int8. ggml
+quantizes the activations of a quantized matmul per **block** (Q8_K: 256 values for TQ*, Q8_0: 32 values
+for Q2_0/PTQ1_0) with fp16 block scales; with an F32/F16 weight it does not quantize them at all. Per-block
+quantization is finer than per-token, so ggml computes a *more precise* product than the one the student
+was trained on. The plan expected this gap to be small. For the untrained dummy student it is not
+(see [E04](experiments/E04-parity.md)).
+
+The spike therefore adds an optional emulation of the training quantizer to the graph, controlled by a new
+GGUF key `qwen2.activation_int8_per_token` (bool, written `true` by the converter for `ternary-v1` exports;
+override at load time with `--override-kv qwen2.activation_int8_per_token=bool:false`). When set, the input
+of each ternary matmul group (q/k/v, o, gate/up, down) goes through
+
+```
+g = clamp(pool_1d_max(|x|, k = n, s = n), 1e-5, FLT_MAX)          // [1, n_tokens]
+x_q = clamp(round(x · (127 / g)), −128, 127) · (g / 127)
+```
+
+built from existing ops (`abs`, `pool_1d`, `clamp`, `scale_bias`, `div`, `mul`, `round`), so it runs on
+CPU and CUDA without new kernels. The order of fp32 operations matches the PyTorch reference
+(`x · (127/g)`, then `· (g/127)`). Known residual differences: `ggml_round` rounds halves away from zero
+while `torch.round` rounds to even (they differ only on exact .5 ties), and ggml still re-quantizes the
+already int8-valued activations to Q8_0/Q8_K blocks with fp16 scales inside the ternary matmul.
+
+Question 3 for the discussion: whether upstream wants this emulation at all. It costs ~7 extra elementwise
+ops on 4 tensors per layer, and `pool_1d` on the CPU backend is single-threaded. The clean upstream version
+would be a dedicated op, or a matmul path that quantizes activations per row (bitnet.cpp's I2_S kernels
+quantize activations per tensor). The parity numbers decide whether it is needed for trained students.
+
+## Getting full logits out of llama.cpp
+
+`examples/logits-dump` adds `llama-logits-dump`: it loads a model once, reads token-id prompts from stdin
+(one per line) and writes `int32 n_tokens, int32 n_vocab, float32[n_tokens][n_vocab]` for **every
+position** to `--logits-out` (a file or a FIFO), evaluating each prompt from an empty memory with the
+context's normal `n_batch`/`n_ubatch`. All common flags work (`-m -t -ngl -c -b -ub -ctk -ctv
+--override-kv`). It uses only `llama.h` and `common`, so the identical source also builds against an
+unpatched tree (used for the regression check). Alternatives rejected: `llama-perplexity
+--kl-divergence` (scores only the second half of fixed-size chunks, not per prompt position),
+`llama-eval-callback` (prints tensors as text), and server `n_probs` (only generated tokens, top-N only).
+
+## Regression check on stock Qwen2
+
+The fork must not change stock models. The check compares full-vocab logits from the unpatched build and
+the fork on stock Qwen2.5-Coder-0.5B (same GGUF, same flags, CPU) on the E04 prompt set, requiring
+bit-identical floats. Status and numbers are in [E04](experiments/E04-parity.md).
+
+## Open questions for upstream
+
+1. Arch choice (A / B / C above), and naming of the SubLN tensors (reuse `attn_sub_norm`/`ffn_sub_norm`).
+2. Ternary storage for rows that are not a multiple of 256 (Q2_0 vs a new type), and the quantize fallback.
+3. Whether to emulate per-token int8 activations, and if so as graph ops or a dedicated op.
+4. Whether `<tensor>.scale` is the intended way to carry a per-tensor ternary scale (it keeps fp32 precision
+   and avoids repeating the scale in every block).

@@ -1,0 +1,170 @@
+From 5a3f8e012d2760c73566bc3afe9d2182244cf37e Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Sun, 20 Dec 2026 23:23:09 -0500
+Subject: [PATCH 4/4] examples : add llama-logits-dump for full-vocabulary
+ logit comparisons
+
+Reads token-id prompts from stdin and writes the logits of every position as float32 to a file
+or FIFO, so an external script can compare a GGUF against a reference implementation (KL,
+top-1 agreement) without going through text.
+---
+ examples/CMakeLists.txt              |   1 +
+ examples/logits-dump/CMakeLists.txt  |   5 ++
+ examples/logits-dump/logits-dump.cpp | 121 +++++++++++++++++++++++++++
+ 3 files changed, 127 insertions(+)
+ create mode 100644 examples/logits-dump/CMakeLists.txt
+ create mode 100644 examples/logits-dump/logits-dump.cpp
+
+diff --git a/examples/CMakeLists.txt b/examples/CMakeLists.txt
+index 39f802d25..569a1f5e4 100644
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -22,6 +22,7 @@ else()
+     add_subdirectory(gguf-hash)
+     add_subdirectory(gguf)
+     add_subdirectory(idle)
++    add_subdirectory(logits-dump)
+     add_subdirectory(lookahead)
+     add_subdirectory(lookup)
+     add_subdirectory(parallel)
+diff --git a/examples/logits-dump/CMakeLists.txt b/examples/logits-dump/CMakeLists.txt
+new file mode 100644
+index 000000000..2466da7fd
+--- /dev/null
++++ b/examples/logits-dump/CMakeLists.txt
+@@ -0,0 +1,5 @@
++set(TARGET llama-logits-dump)
++add_executable(${TARGET} logits-dump.cpp)
++install(TARGETS ${TARGET} RUNTIME)
++target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
++target_compile_features(${TARGET} PRIVATE cxx_std_17)
+diff --git a/examples/logits-dump/logits-dump.cpp b/examples/logits-dump/logits-dump.cpp
+new file mode 100644
+index 000000000..287a891c3
+--- /dev/null
++++ b/examples/logits-dump/logits-dump.cpp
+@@ -0,0 +1,121 @@
++// llama-logits-dump: full-vocabulary logits for every position of token-id prompts.
++//
++// Reads one prompt per line from stdin (whitespace-separated token ids) and, for each, evaluates the
++// whole prompt from an empty memory and writes to --logits-out:
++//     int32 n_tokens, int32 n_vocab, float32 logits[n_tokens][n_vocab]
++// then flushes. --logits-out may be a regular file or a FIFO, so a parity script can stream prompts
++// through one loaded model. All other arguments are the usual common ones (-m, -ngl, -t, -c, -b, -ub, ...);
++// the prompt is decoded with the context's n_batch / n_ubatch exactly like any other prompt.
++
++#include "arg.h"
++#include "common.h"
++#include "log.h"
++#include "llama.h"
++
++#include <clocale>
++#include <cstdio>
++#include <cstring>
++#include <iostream>
++#include <sstream>
++#include <string>
++#include <vector>
++
++int main(int argc, char ** argv) {
++    std::setlocale(LC_NUMERIC, "C");
++
++    // take --logits-out out of argv before the common parser sees it
++    std::string out_path;
++    std::vector<char *> args;
++    for (int i = 0; i < argc; ++i) {
++        if (strcmp(argv[i], "--logits-out") == 0 && i + 1 < argc) {
++            out_path = argv[++i];
++            continue;
++        }
++        args.push_back(argv[i]);
++    }
++    if (out_path.empty()) {
++        fprintf(stderr, "usage: %s --logits-out <file|fifo> -m model.gguf [common args] < prompts.txt\n", argv[0]);
++        return 1;
++    }
++
++    common_params params;
++    common_init();
++    if (!common_params_parse((int) args.size(), args.data(), params, LLAMA_EXAMPLE_COMMON)) {
++        return 1;
++    }
++    params.warmup = false;
++
++    llama_backend_init();
++    llama_numa_init(params.numa);
++
++    auto llama_init = common_init_from_params(params);
++    llama_model   * model = llama_init->model();
++    llama_context * ctx   = llama_init->context();
++    if (model == nullptr || ctx == nullptr) {
++        LOG_ERR("%s: failed to load the model\n", __func__);
++        return 1;
++    }
++    LOG_INF("%s\n", common_params_get_system_info(params).c_str());
++
++    const llama_vocab * vocab = llama_model_get_vocab(model);
++    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
++    const int32_t n_ctx   = (int32_t) llama_n_ctx(ctx);
++    const int32_t n_batch = (int32_t) llama_n_batch(ctx);
++
++    FILE * out = fopen(out_path.c_str(), "wb");
++    if (out == nullptr) {
++        LOG_ERR("%s: cannot open %s\n", __func__, out_path.c_str());
++        return 1;
++    }
++
++    common_batch batch(ctx);
++    std::string line;
++    int n_prompts = 0;
++    while (std::getline(std::cin, line)) {
++        std::vector<llama_token> tokens;
++        {
++            std::istringstream ss(line);
++            long long id;
++            while (ss >> id) {
++                if (id < 0 || id >= n_vocab) {
++                    LOG_ERR("%s: prompt %d: token id %lld out of range\n", __func__, n_prompts, id);
++                    return 1;
++                }
++                tokens.push_back((llama_token) id);
++            }
++        }
++        const int32_t n_tokens = (int32_t) tokens.size();
++        if (n_tokens == 0 || n_tokens > n_ctx || n_tokens > n_batch) {
++            LOG_ERR("%s: prompt %d: %d tokens, need 1..min(n_ctx=%d, n_batch=%d)\n", __func__, n_prompts, n_tokens, n_ctx, n_batch);
++            return 1;
++        }
++
++        llama_memory_clear(llama_get_memory(ctx), true);
++        batch.clear();
++        for (int32_t i = 0; i < n_tokens; ++i) {
++            batch.add(tokens[i], i, 0, true);
++        }
++        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
++            LOG_ERR("%s: prompt %d: decode failed\n", __func__, n_prompts);
++            return 1;
++        }
++
++        fwrite(&n_tokens, sizeof(n_tokens), 1, out);
++        fwrite(&n_vocab,  sizeof(n_vocab),  1, out);
++        for (int32_t i = 0; i < n_tokens; ++i) {
++            const float * logits = llama_get_logits_ith(ctx, i);
++            if (fwrite(logits, sizeof(float), n_vocab, out) != (size_t) n_vocab) {
++                LOG_ERR("%s: write failed\n", __func__);
++                return 1;
++            }
++        }
++        fflush(out);
++        ++n_prompts;
++    }
++    fclose(out);
++
++    LOG_INF("%s: wrote logits for %d prompts\n", __func__, n_prompts);
++    llama_perf_context_print(ctx);
++    llama_backend_free();
++    return 0;
++}
+-- 
+2.48.1
+
