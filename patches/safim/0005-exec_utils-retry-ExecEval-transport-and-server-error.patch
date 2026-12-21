@@ -1,0 +1,79 @@
+From 6523f720a14d1b3005b28ef5b0261d55bc2f3583 Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 22:58:41 -0500
+Subject: [PATCH 5/6] exec_utils: retry ExecEval transport and server errors
+ before scoring
+
+Under concurrent load a gunicorn worker can drop a request or return a
+non-JSON or error response; these were scored as COMPILATION_ERROR (or
+raised, for connection errors) although the completion never ran. Each
+request is now retried up to 3 times with backoff. If the error persists,
+the result is the same as before.
+---
+ exec_utils.py | 35 ++++++++++++++++++++++++++---------
+ 1 file changed, 26 insertions(+), 9 deletions(-)
+
+diff --git a/exec_utils.py b/exec_utils.py
+index a208b77..e55cb8d 100644
+--- a/exec_utils.py
++++ b/exec_utils.py
+@@ -2,6 +2,7 @@ from argparse import Namespace
+ from dataclasses import dataclass, field
+ from enum import Enum
+ import threading
++import time
+ from typing import List, Optional, Tuple, Union
+ 
+ import requests
+@@ -42,8 +43,9 @@ class ExtendedUnittest:
+ class APICommunication:
+     _session: requests.Session
+ 
+-    def __init__(self, server_url: str = "http://localhost:5000"):
++    def __init__(self, server_url: str = "http://localhost:5000", max_retries: int = 3):
+         self._session = requests.Session()
++        self.max_retries = max_retries
+         self.execute_code_url = f"{server_url}/api/execute_code"
+         self.get_runtimes_url = f"{server_url}/api/all_runtimes"
+ 
+@@ -92,14 +94,29 @@ class APICommunication:
+             block_network=block_network,
+             stop_on_first_fail=stop_on_first_fail,
+             use_sanitizer=use_sanitizer, )
+-        try:
+-            json_response = self._session.post(
+-                self.execute_code_url, json=request_body, headers={"Content-Type": "application/json"}, ).json()
+-        except requests.exceptions.JSONDecodeError:
+-            json_response = {
+-                "task_id": task_id,
+-                "data": [{"exec_outcome": "COMPILATION_ERROR", "result": "", "passed": False}]
+-            }
++        # Retry transport failures and responses without results (server errors) a few times;
++        # if they persist, fall back to the original scoring (COMPILATION_ERROR / error dict).
++        for attempt in range(self.max_retries):
++            try:
++                json_response = self._session.post(
++                    self.execute_code_url, json=request_body, headers={"Content-Type": "application/json"}, ).json()
++            except requests.exceptions.JSONDecodeError:
++                json_response = {
++                    "task_id": task_id,
++                    "data": [{"exec_outcome": "COMPILATION_ERROR", "result": "", "passed": False}]
++                }
++                error = "response is not JSON"
++            except requests.exceptions.ConnectionError as e:
++                if attempt == self.max_retries - 1:
++                    raise
++                json_response, error = None, str(e)
++            else:
++                if "data" in json_response:
++                    return (json_response["data"], sample_id, task_id,)
++                error = str(json_response)[:300]
++            if attempt < self.max_retries - 1:
++                print(f"ExecEval {task_id}: {error}; retrying")
++                time.sleep(2 ** attempt)
+ 
+         if "data" not in json_response:
+             return json_response, sample_id, task_id
+-- 
+2.48.1
+

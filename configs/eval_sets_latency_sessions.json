@@ -1,0 +1,240 @@
+{
+ "note": "Latency replay sessions (E02). File text, ring chunks and keystrokes are private (evals/own-repo/latency-sessions-v1.json); this spec pins which files and lines were used. Built by `python -m tercel.eval.latency sessions`.",
+ "sessions_private_sha256": "7ec067cd4f9cdf64c9d6237351461f8770fb8eb6e52061bdf2ec0205aa31d4da",
+ "sessions": [
+  {
+   "id": "s00",
+   "repo": "MRP_mongoose",
+   "commit": "6942e7e5f5ace1434f2ce96b176b1325ccd09a79",
+   "file_sha256": "e65803492e5c1d50338d18ecda5182906ef2e408fad7e8d3e85ea7f3406f81b6",
+   "episodes": [
+    {
+     "line": 154,
+     "n_lines": 6,
+     "n_keys": 106,
+     "typing_ms": 27655
+    },
+    {
+     "line": 34,
+     "n_lines": 5,
+     "n_keys": 43,
+     "typing_ms": 14098
+    },
+    {
+     "line": 80,
+     "n_lines": 6,
+     "n_keys": 149,
+     "typing_ms": 36443
+    }
+   ]
+  },
+  {
+   "id": "s01",
+   "repo": "fairings",
+   "commit": "de2652beef0fa5834776add809abb506028da1ef",
+   "file_sha256": "bab7a4504b1082fd2f676bf9bd4747e29ec70767c0366a79f8d7342d538bec07",
+   "episodes": [
+    {
+     "line": 98,
+     "n_lines": 2,
+     "n_keys": 86,
+     "typing_ms": 16642
+    },
+    {
+     "line": 155,
+     "n_lines": 2,
+     "n_keys": 44,
+     "typing_ms": 8012
+    },
+    {
+     "line": 34,
+     "n_lines": 4,
+     "n_keys": 95,
+     "typing_ms": 37215
+    }
+   ]
+  },
+  {
+   "id": "s02",
+   "repo": "image-autocorrect",
+   "commit": "a2ef8db5c7c6b233498375b079d2f5ad4c778aee",
+   "file_sha256": "fdf9f0d3e373fb6edf57ded0bd06178a35e304928cfc480b857f75890eb01ac1",
+   "episodes": [
+    {
+     "line": 269,
+     "n_lines": 6,
+     "n_keys": 274,
+     "typing_ms": 67960
+    },
+    {
+     "line": 359,
+     "n_lines": 4,
+     "n_keys": 210,
+     "typing_ms": 65902
+    },
+    {
+     "line": 217,
+     "n_lines": 2,
+     "n_keys": 60,
+     "typing_ms": 15777
+    }
+   ]
+  },
+  {
+   "id": "s03",
+   "repo": "openova",
+   "commit": "fcd94e5e32e5898eb6543c863b205ad800a94c07",
+   "file_sha256": "4151768f3ff0b1bf3148db78356eb35e01d6f371210462afa6fa3663922e0804",
+   "episodes": [
+    {
+     "line": 269,
+     "n_lines": 4,
+     "n_keys": 68,
+     "typing_ms": 19532
+    },
+    {
+     "line": 215,
+     "n_lines": 6,
+     "n_keys": 168,
+     "typing_ms": 42049
+    },
+    {
+     "line": 33,
+     "n_lines": 4,
+     "n_keys": 132,
+     "typing_ms": 31688
+    }
+   ]
+  },
+  {
+   "id": "s04",
+   "repo": "quillwort",
+   "commit": "8320f124a01833d96c07c5e6962620ec4a071d18",
+   "file_sha256": "564e0ba9e02a6360b9e0ce530a3590399f3316f934f6f44c56ab75fe5b6dc84b",
+   "episodes": [
+    {
+     "line": 135,
+     "n_lines": 4,
+     "n_keys": 165,
+     "typing_ms": 40141
+    },
+    {
+     "line": 58,
+     "n_lines": 2,
+     "n_keys": 39,
+     "typing_ms": 10579
+    },
+    {
+     "line": 266,
+     "n_lines": 2,
+     "n_keys": 158,
+     "typing_ms": 42908
+    }
+   ]
+  },
+  {
+   "id": "s05",
+   "repo": "race_simulator",
+   "commit": "cd2cd9f0454890e998e5bea1ba6f2c6b98f2a091",
+   "file_sha256": "0ef9fc855f76f5d7b8de411a078c9bf1b79ab127358aeae19314f87c3822f7e0",
+   "episodes": [
+    {
+     "line": 219,
+     "n_lines": 6,
+     "n_keys": 209,
+     "typing_ms": 66643
+    },
+    {
+     "line": 36,
+     "n_lines": 6,
+     "n_keys": 141,
+     "typing_ms": 45756
+    },
+    {
+     "line": 164,
+     "n_lines": 6,
+     "n_keys": 187,
+     "typing_ms": 48505
+    }
+   ]
+  },
+  {
+   "id": "s06",
+   "repo": "seagul_one",
+   "commit": "e743b6225b66689ba7c922b711ff248074319ee8",
+   "file_sha256": "b4e6ce14bcde9c71e145362e052ba62a2c45933ff6ed54f7c70e2cc8f564d9cd",
+   "episodes": [
+    {
+     "line": 174,
+     "n_lines": 3,
+     "n_keys": 96,
+     "typing_ms": 24243
+    },
+    {
+     "line": 257,
+     "n_lines": 6,
+     "n_keys": 213,
+     "typing_ms": 58597
+    },
+    {
+     "line": 113,
+     "n_lines": 4,
+     "n_keys": 106,
+     "typing_ms": 28242
+    }
+   ]
+  },
+  {
+   "id": "s07",
+   "repo": "tool_detector",
+   "commit": "2619af4588e30eb0ed50fc0fc0b16b7cf7a4f5d2",
+   "file_sha256": "e42320646e0ed1f5089319c307a768cda88528bacfc2658c95fa4ec55646d55f",
+   "episodes": [
+    {
+     "line": 253,
+     "n_lines": 3,
+     "n_keys": 65,
+     "typing_ms": 13834
+    },
+    {
+     "line": 103,
+     "n_lines": 2,
+     "n_keys": 38,
+     "typing_ms": 6718
+    },
+    {
+     "line": 210,
+     "n_lines": 6,
+     "n_keys": 235,
+     "typing_ms": 66705
+    }
+   ]
+  },
+  {
+   "id": "s08",
+   "repo": "yolo_amass",
+   "commit": "9daa748e594a8bc670678ac8ad9dc5d206d5d1d8",
+   "file_sha256": "f2d49aa79c28541b108e0d12be8309777e0f4ced9e5a5c6207be9903568c2b20",
+   "episodes": [
+    {
+     "line": 208,
+     "n_lines": 4,
+     "n_keys": 111,
+     "typing_ms": 38196
+    },
+    {
+     "line": 91,
+     "n_lines": 3,
+     "n_keys": 46,
+     "typing_ms": 14653
+    },
+    {
+     "line": 25,
+     "n_lines": 4,
+     "n_keys": 192,
+     "typing_ms": 44989
+    }
+   ]
+  }
+ ]
+}

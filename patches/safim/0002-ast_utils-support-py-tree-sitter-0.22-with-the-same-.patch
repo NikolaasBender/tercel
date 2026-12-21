@@ -1,0 +1,176 @@
+From ebbc3247b5cc269b32e304b1d97b8ee2d3a33cc0 Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 22:54:08 -0500
+Subject: [PATCH 2/6] ast_utils: support py-tree-sitter >= 0.22 with the same
+ pinned grammars
+
+py-tree-sitter 0.22 removed Language.build_library and Parser.set_language,
+so ast_utils no longer imported on a current Python stack.
+
+setup_tree_sitter.bash now shallow-fetches the four grammars at the commits
+already pinned here and compiles each one into build/tree-sitter-<name>.so.
+ast_utils loads those through ctypes when build_library is unavailable and
+keeps the old code path for py-tree-sitter < 0.22. The grammar commits are
+unchanged (all are ABI 14, which current py-tree-sitter still loads), so the
+syntax-aware truncation sees the same grammars as before.
+---
+ .gitignore             |  1 +
+ ast_utils.py           | 62 ++++++++++++++++++++++++++++--------------
+ setup_tree_sitter.bash | 56 +++++++++++++++++++++++++++-----------
+ 3 files changed, 83 insertions(+), 36 deletions(-)
+ mode change 100644 => 100755 setup_tree_sitter.bash
+
+diff --git a/.gitignore b/.gitignore
+index 2404baa..a66d674 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -163,5 +163,6 @@ tree-sitter-python/
+ tree-sitter-java/
+ tree-sitter-cpp/
+ tree-sitter-csharp/
++tree-sitter-c-sharp/
+ 
+ .DS_STORE
+diff --git a/ast_utils.py b/ast_utils.py
+index c1ae73c..8b28e61 100644
+--- a/ast_utils.py
++++ b/ast_utils.py
+@@ -1,24 +1,43 @@
+-from tree_sitter import Language, Parser
+-
+-Language.build_library(
+-    # Store the library in the `build` directory
+-    'build/tree_sitter.so',
++import ctypes
++import os
+ 
+-    # Include one or more languages
+-    [
+-        'tree-sitter-python',
+-        'tree-sitter-java',
+-        'tree-sitter-cpp',
+-        'tree-sitter-c-sharp'
+-    ]
+-)
++from tree_sitter import Language, Parser
+ 
+-TS_LANG = {
+-    "python": Language('build/tree_sitter.so', 'python'),
+-    "java": Language('build/tree_sitter.so', 'java'),
+-    "cpp": Language('build/tree_sitter.so', 'cpp'),
+-    "csharp": Language('build/tree_sitter.so', 'c_sharp')
+-}
++if hasattr(Language, "build_library"):  # py-tree-sitter < 0.22
++    Language.build_library(
++        # Store the library in the `build` directory
++        'build/tree_sitter.so',
++
++        # Include one or more languages
++        [
++            'tree-sitter-python',
++            'tree-sitter-java',
++            'tree-sitter-cpp',
++            'tree-sitter-c-sharp'
++        ]
++    )
++
++    TS_LANG = {
++        "python": Language('build/tree_sitter.so', 'python'),
++        "java": Language('build/tree_sitter.so', 'java'),
++        "cpp": Language('build/tree_sitter.so', 'cpp'),
++        "csharp": Language('build/tree_sitter.so', 'c_sharp')
++    }
++else:  # py-tree-sitter >= 0.22: load the pinned grammars compiled by setup_tree_sitter.bash
++    _BUILD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
++
++    def _load_language(repo, name):
++        lib = ctypes.cdll.LoadLibrary(os.path.join(_BUILD_DIR, f"{repo}.so"))
++        language_fn = getattr(lib, f"tree_sitter_{name}")
++        language_fn.restype = ctypes.c_void_p
++        return Language(language_fn())
++
++    TS_LANG = {
++        "python": _load_language("tree-sitter-python", "python"),
++        "java": _load_language("tree-sitter-java", "java"),
++        "cpp": _load_language("tree-sitter-cpp", "cpp"),
++        "csharp": _load_language("tree-sitter-c-sharp", "c_sharp")
++    }
+ 
+ 
+ class ASTVisitor:
+@@ -105,5 +124,8 @@ class ErrorCheckVisitor(ASTVisitor):
+ 
+ def get_parser(lang):
+     parser = Parser()
+-    parser.set_language(TS_LANG[lang])
++    if hasattr(parser, "set_language"):  # py-tree-sitter < 0.22
++        parser.set_language(TS_LANG[lang])
++    else:
++        parser.language = TS_LANG[lang]
+     return parser
+diff --git a/setup_tree_sitter.bash b/setup_tree_sitter.bash
+old mode 100644
+new mode 100755
+index 042ee92..d9590b0
+--- a/setup_tree_sitter.bash
++++ b/setup_tree_sitter.bash
+@@ -1,16 +1,40 @@
+-git clone https://github.com/tree-sitter/tree-sitter-python
+-cd tree-sitter-python || exit
+-git checkout 62827156d01c74dc1538266344e788da74536b8a || exit
+-cd ..
+-git clone https://github.com/tree-sitter/tree-sitter-java
+-cd tree-sitter-java || exit
+-git checkout 3c24aa9365985830421a3a7b6791b415961ea770 || exit
+-cd ..
+-git clone https://github.com/tree-sitter/tree-sitter-cpp
+-cd tree-sitter-cpp || exit
+-git checkout -f 03fa93db133d6048a77d4de154a7b17ea8b9d076
+-cd ..
+-git clone https://github.com/tree-sitter/tree-sitter-c-sharp
+-cd tree-sitter-c-sharp || exit
+-git checkout fcacbeb4af6bcdcfb4527978a997bb03f4fe086d
+-cd ..
++#!/usr/bin/env bash
++# Fetch the tree-sitter grammars at the commits SAFIM was evaluated with, and
++# compile each one into build/tree-sitter-<name>.so for py-tree-sitter >= 0.22.
++# (py-tree-sitter < 0.22 builds them itself in ast_utils.py via Language.build_library.)
++set -euo pipefail
++cd "$(dirname "$0")"
++
++fetch() {  # fetch <repo> <commit>: shallow-fetch one commit
++  local repo=$1 commit=$2
++  if [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
++    rm -rf "$repo"
++    mkdir "$repo"
++    git -C "$repo" init -q
++    git -C "$repo" fetch -q --depth 1 "https://github.com/tree-sitter/$repo" "$commit"
++    git -C "$repo" checkout -q FETCH_HEAD
++  fi
++}
++
++fetch tree-sitter-python 62827156d01c74dc1538266344e788da74536b8a
++fetch tree-sitter-java 3c24aa9365985830421a3a7b6791b415961ea770
++fetch tree-sitter-cpp 03fa93db133d6048a77d4de154a7b17ea8b9d076
++fetch tree-sitter-c-sharp fcacbeb4af6bcdcfb4527978a997bb03f4fe086d
++
++mkdir -p build
++for repo in tree-sitter-python tree-sitter-java tree-sitter-cpp tree-sitter-c-sharp; do
++  src=$repo/src
++  objs=()
++  cc -O2 -fPIC -I "$src" -c "$src/parser.c" -o "build/$repo-parser.o"
++  objs+=("build/$repo-parser.o")
++  if [ -f "$src/scanner.c" ]; then
++    cc -O2 -fPIC -I "$src" -c "$src/scanner.c" -o "build/$repo-scanner.o"
++    objs+=("build/$repo-scanner.o")
++  elif [ -f "$src/scanner.cc" ]; then
++    c++ -O2 -fPIC -I "$src" -c "$src/scanner.cc" -o "build/$repo-scanner.o"
++    objs+=("build/$repo-scanner.o")
++  fi
++  c++ -shared "${objs[@]}" -o "build/$repo.so"
++  rm -f "${objs[@]}"
++done
++echo "built: $(ls build/*.so | tr '\n' ' ')"
+-- 
+2.48.1
+

@@ -1,0 +1,57 @@
+From 7faff0321564cdc5b88d2117fadbc8354941d690 Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 23:26:16 -0500
+Subject: [PATCH 6/6] README: document the completion-server backend on a
+ current Python stack
+
+---
+ README.md | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/README.md b/README.md
+index c7a9e32..8cdd408 100644
+--- a/README.md
++++ b/README.md
+@@ -154,6 +154,39 @@ Refer to existing class implementations for details.
+ 
+ Next, integrate your model into the framework by adding it to the `build_model` function within `model_utils.py`.
+ 
++### Models Behind a Completion Server (llama.cpp, vLLM, ...)
++
++Any model served through an OpenAI-compatible `/v1/completions` endpoint can be evaluated without writing a wrapper
++or installing PyTorch: for example any GGUF model in llama.cpp's `llama-server`, or a model served by vLLM or SGLang.
++This path runs on a current Python (tested with Python 3.12, py-tree-sitter 0.27, `datasets` 5.2, `requests` 2.34):
++
++```bash
++python -m pip install requests datasets tqdm jinja2 "tree-sitter>=0.22"
++bash setup_tree_sitter.bash  # compiles the pinned grammars into build/
++```
++
++Start the server (8 parallel slots), then generate with `--api_base`. `--fim_format` picks the FIM sentinels used by
++the `infilling` and `reverse_infilling` modes (`qwen`, `starcoder`, `deepseek` or `codellama`), and `--workers` sends
++that many requests at once:
++
++```bash
++llama-server -m qwen2.5-coder-0.5b-q8_0.gguf -ngl 99 -np 8 --port 8080 &
++python generate.py \
++  qwen2.5-coder-0.5b-q8_0 \
++  block \
++  cache/qwen2.5-coder-0.5b-q8_0.json \
++  outputs_block/qwen2.5-coder-0.5b-q8_0-fim-tb.jsonl \
++  infilling \
++  --post_processors truncate_line_until_block \
++  --api_base http://localhost:8080/v1 --fim_format qwen --workers 8
++python evaluate.py block outputs_block/qwen2.5-coder-0.5b-q8_0-fim-tb.jsonl \
++  results_block/qwen2.5-coder-0.5b-q8_0-fim-tb.jsonl --workers 8
++```
++
++The sampling defaults match the paper (`--temperature 0.2 --top_p 0.95 --max_new_tokens 128`); use `--temperature 0`
++for greedy decoding. The model name is passed through as the request's `model` field, which vLLM requires and
++llama-server ignores. An API key, if the server needs one, is read from `SAFIM_API_KEY`.
++
+ ### Generate
+ 
+ Use `generate.py` to produce predictions for each of the three subtasks.
+-- 
+2.48.1
+

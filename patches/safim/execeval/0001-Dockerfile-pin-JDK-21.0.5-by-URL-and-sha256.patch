@@ -1,0 +1,38 @@
+From 7cc700c22a412255fdc1262e05fa113595992454 Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 23:14:10 -0500
+Subject: [PATCH] Dockerfile: pin JDK 21.0.5 by URL and sha256
+
+The unversioned https://download.oracle.com/java/21/latest/ URL now
+returns 404 and the image no longer builds. Pin the Oracle archive tarball
+jdk-21.0.5 (released October 2024, the month this Dockerfile was last
+changed) and check it against a fixed sha256 instead of the .sha256 file
+fetched next to it.
+---
+ Dockerfile | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/Dockerfile b/Dockerfile
+index 06d9797..722a7ac 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -22,12 +22,13 @@ RUN apt-get update && \
+ RUN apt-get update && \
+     apt-get install -y -f libasound2 libc6-i386 libc6-x32 libxi6 libxtst6
+ 
+-ENV JAVA_PKG=https://download.oracle.com/java/21/latest/jdk-21_linux-x64_bin.tar.gz \
++# Pinned: the old ".../java/21/latest/..." URL now returns 404.
++ENV JAVA_PKG=https://download.oracle.com/java/21/archive/jdk-21.0.5_linux-x64_bin.tar.gz \
++  JAVA_SHA256=9c2f7c39e0d5b296ce50e563740694b2ebfe4a620415d1b2b848ba47bebceb47 \
+   JAVA_HOME=/usr/java/jdk-21
+ 
+ RUN set -eux; \
+-  JAVA_SHA256=$(curl "$JAVA_PKG".sha256) ; \
+-  curl --output /tmp/jdk.tgz "$JAVA_PKG" && \
++  curl -fL --output /tmp/jdk.tgz "$JAVA_PKG" && \
+   echo "$JAVA_SHA256 */tmp/jdk.tgz" | sha256sum -c; \
+   mkdir -p "$JAVA_HOME"; \
+   tar --extract --file /tmp/jdk.tgz --directory "$JAVA_HOME" --strip-components 1
+-- 
+2.48.1
+

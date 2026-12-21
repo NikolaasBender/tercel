@@ -1,0 +1,207 @@
+From 0cd76e2609345f73a56ac7f53c9168592fe18486 Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 22:55:49 -0500
+Subject: [PATCH 3/6] Add an OpenAI-compatible completion backend
+ (llama-server, vLLM, ...)
+
+CompletionServerModel sends prompts to any /v1/completions endpoint, so any
+GGUF model served by llama.cpp's llama-server (or a model served by vLLM,
+SGLang, ...) can be evaluated without loading it in this process.
+
+generate.py gains --api_base, --fim_format (qwen, starcoder, deepseek,
+codellama sentinels for the infilling modes), --max_new_tokens,
+--temperature, --top_p and --seed. The defaults match the paper's sampling
+settings (temperature 0.2, top-p 0.95, 128 new tokens); --temperature 0 gives
+greedy decoding. --workers N sends N requests concurrently, which pairs with
+llama-server -np N. A prompt the server rejects with HTTP 400 (for example,
+longer than its context window) is scored as an empty completion, as the
+Hugging Face wrappers do for generation errors.
+---
+ generate.py    | 39 ++++++++++++++-------
+ model_utils.py | 95 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 120 insertions(+), 14 deletions(-)
+
+diff --git a/generate.py b/generate.py
+index a926f61..14b397e 100644
+--- a/generate.py
++++ b/generate.py
+@@ -1,6 +1,7 @@
+ import argparse
+ import json
+ import os
++from concurrent.futures import ThreadPoolExecutor
+ from typing import Iterable
+ 
+ from tqdm import tqdm
+@@ -36,6 +37,14 @@ def main():
+     parser.add_argument("mode", type=str)
+     parser.add_argument("--block_comments", action="store_true")
+     parser.add_argument("--post_processors", type=str, nargs="+")
++    # OpenAI-compatible completion server (llama-server, vLLM, ...); the API key, if any, is read from SAFIM_API_KEY
++    parser.add_argument("--api_base", type=str, default=None, help="e.g. http://localhost:8080/v1")
++    parser.add_argument("--fim_format", type=str, default=None, help="FIM sentinels for infilling modes: qwen, starcoder, deepseek, codellama")
++    parser.add_argument("--max_new_tokens", type=int, default=128)
++    parser.add_argument("--temperature", type=float, default=0.2, help="0 for greedy decoding")
++    parser.add_argument("--top_p", type=float, default=0.95)
++    parser.add_argument("--seed", type=int, default=None)
++    parser.add_argument("--workers", type=int, default=1, help="concurrent requests (use with a server backend)")
+ 
+     args = parser.parse_args()
+ 
+@@ -47,21 +56,25 @@ def main():
+ 
+     model_wrapper = build_model(args)
+ 
++    samples = load_dataset(args.completion_type)
++
++    def handle(sample):
++        return handle_example(sample, args.completion_type, args.mode, model_wrapper, cache, args.post_processors)
++
+     outputs = []
+     try:
+-        for sample in tqdm(load_dataset(args.completion_type)):
+-            outputs.append(
+-                handle_example(sample, args.completion_type, args.mode, model_wrapper, cache, args.post_processors)
+-            )
+-            if len(outputs) == 10:
+-                for o in outputs:
+-                    print("=====", o["task_id"], "=====")
+-                    print(o["completion"])
+-                    print("====================")
+-                    print()
+-            if len(outputs) % 1000 == 0:
+-                with open(args.cache_path, "w", encoding="utf-8") as f:
+-                    json.dump(cache, f)
++        with ThreadPoolExecutor(max_workers=args.workers) as pool:
++            for output in tqdm(pool.map(handle, samples), total=len(samples)):
++                outputs.append(output)
++                if len(outputs) == 10:
++                    for o in outputs:
++                        print("=====", o["task_id"], "=====")
++                        print(o["completion"])
++                        print("====================")
++                        print()
++                if len(outputs) % 1000 == 0:
++                    with open(args.cache_path, "w", encoding="utf-8") as f:
++                        json.dump(dict(cache), f)  # dict() snapshots the cache while workers write to it
+         success = True
+     except Exception as e:
+         print(e)
+diff --git a/model_utils.py b/model_utils.py
+index 082fef9..8f6cc27 100644
+--- a/model_utils.py
++++ b/model_utils.py
+@@ -1,7 +1,10 @@
+ import os
++import threading
+ import time
+ from argparse import Namespace
+ 
++import requests
++
+ # The Hugging Face and OpenAI-chat wrappers need these; the HTTP completion backend does not.
+ try:
+     import openai
+@@ -605,8 +608,98 @@ class MagicCoderModel(ModelWrapper):
+             raise NotImplementedError()
+ 
+ 
++# FIM prompt formats for CompletionServerModel: (prefix-suffix-middle, suffix-prefix-middle).
++# The sentinels are sent as text; llama-server and vLLM tokenize them as special tokens.
++FIM_FORMATS = {
++    "qwen": (
++        "<|fim_prefix|>{prefix}<|fim_suffix|>{suffix}<|fim_middle|>",
++        "<|fim_prefix|><|fim_suffix|>{suffix}<|fim_middle|>{prefix}",
++    ),
++    "starcoder": (
++        "<fim_prefix>{prefix}<fim_suffix>{suffix}<fim_middle>",
++        "<fim_prefix><fim_suffix>{suffix}<fim_middle>{prefix}",
++    ),
++    "deepseek": (
++        "<｜fim▁begin｜>{prefix}<｜fim▁hole｜>{suffix}<｜fim▁end｜>",
++        "<｜fim▁begin｜><｜fim▁hole｜>{suffix}<｜fim▁end｜>{prefix}",
++    ),
++    "codellama": (
++        "<PRE>{prefix} <SUF>{suffix} <MID>",
++        "<PRE> <SUF>{suffix} <MID>{prefix}",
++    ),
++}
++
++
++class CompletionServerModel(ModelWrapper):
++    """A model behind an OpenAI-compatible /v1/completions endpoint.
++
++    Works with llama.cpp's llama-server (any GGUF), vLLM, SGLang and other servers that
++    implement the text-completions API. Generation settings default to the paper's
++    (temperature 0.2, top-p 0.95, 128 new tokens); pass temperature=0 for greedy decoding.
++    """
++
++    def __init__(self, model_name, api_base, fim_format=None, max_new_tokens=128, temperature=0.2,
++                 top_p=0.95, seed=None, api_key=None, timeout=600.0, max_retries=5):
++        self.model_name = model_name
++        self.url = api_base.rstrip("/") + "/completions"
++        if fim_format is not None and fim_format not in FIM_FORMATS:
++            raise ValueError(f"unknown fim_format {fim_format!r}; choose from {sorted(FIM_FORMATS)}")
++        self.fim_format = fim_format
++        self.max_new_tokens = max_new_tokens
++        self.temperature = temperature
++        self.top_p = top_p
++        self.seed = seed
++        self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
++        self.timeout = timeout
++        self.max_retries = max_retries
++        self._local = threading.local()  # one HTTP session per thread (generate.py --workers)
++
++    def _session(self):
++        if not hasattr(self._local, "session"):
++            self._local.session = requests.Session()
++        return self._local.session
++
++    def invoke(self, prompt: str) -> str:
++        body = {
++            "model": self.model_name,
++            "prompt": prompt,
++            "max_tokens": self.max_new_tokens,
++            "temperature": self.temperature,
++            "top_p": self.top_p,
++        }
++        if self.seed is not None:
++            body["seed"] = self.seed
++        for attempt in range(self.max_retries):
++            try:
++                r = self._session().post(self.url, json=body, headers=self.headers, timeout=self.timeout)
++            except requests.ConnectionError as e:
++                print(f"{e}; retrying")
++                time.sleep(2 ** attempt)
++                continue
++            if r.status_code == 200:
++                return r.json()["choices"][0]["text"]
++            if r.status_code == 400:
++                # e.g. the prompt does not fit the server's context window; scored as an empty completion
++                print(f"HTTP 400: {r.text[:300]}")
++                return ""
++            print(f"HTTP {r.status_code}: {r.text[:300]}; retrying")
++            time.sleep(2 ** attempt)
++        raise RuntimeError(f"{self.url} failed after {self.max_retries} attempts")
++
++    def assemble_infilling_prompt(self, prefix: str, suffix: str, reverse: bool = False) -> str:
++        if self.fim_format is None:
++            raise ValueError("infilling modes need --fim_format")
++        return FIM_FORMATS[self.fim_format][int(reverse)].format(prefix=prefix, suffix=suffix)
++
++
+ def build_model(args: Namespace) -> ModelWrapper:
+-    if args.model_name.startswith("codellama/CodeLlama"):
++    if getattr(args, "api_base", None):
++        model_wrapper = CompletionServerModel(
++            args.model_name, args.api_base, fim_format=args.fim_format, max_new_tokens=args.max_new_tokens,
++            temperature=args.temperature, top_p=args.top_p, seed=args.seed,
++            api_key=os.environ.get("SAFIM_API_KEY"),
++        )
++    elif args.model_name.startswith("codellama/CodeLlama"):
+         model_wrapper = CodeLlama(args.model_name, 4096, args.block_comments)
+     elif args.model_name.startswith("facebook/incoder"):
+         model_wrapper = Incoder(args.model_name, 2048, args.block_comments)
+-- 
+2.48.1
+

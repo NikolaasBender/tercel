@@ -1,0 +1,67 @@
+From 7faff0321564cdc5b88d2117fadbc8354941d690 Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Sun, 20 Dec 2026 23:26:16 -0500
+Subject: [PATCH 0/6] Evaluate any llama-server/OpenAI-compatible model on a current Python stack
+
+Draft for a future pull request to gonglinyuan/safim (not sent). Prepared by
+the tercel project; commits are authored as "tercel <tercel@localhost>" and
+must be re-authored before sending.
+
+Motivation: SAFIM pins Python 3.8, torch 1.13, transformers 4.36 and
+tree-sitter 0.20.4, and evaluating a model means writing a ModelWrapper that
+loads it in-process. This series lets SAFIM score any model behind an
+OpenAI-compatible /v1/completions endpoint (llama.cpp's llama-server, so any
+GGUF; vLLM; SGLang) on Python 3.12 without PyTorch, while keeping the
+benchmark's prompts, post-processing and scoring unchanged.
+
+- 1/6 makes the GPU-stack imports optional.
+- 2/6 ports ast_utils to py-tree-sitter >= 0.22 while loading the *same*
+  pinned grammar commits. Checked: truncate_line_until_block gave identical
+  output under py-tree-sitter 0.20.4 and 0.27.0 on 2,642 test inputs (400
+  block/block_v2 items x ground truth plus 0-4 following lines, minus its
+  last line, plus an unbalanced bracket), repeated twice per runtime.
+- 3/6 adds CompletionServerModel and generate.py flags (--api_base,
+  --fim_format, sampling flags, --workers). Defaults keep the paper's
+  sampling settings.
+- 4/6 extracts evaluate_one (logic unchanged), adds --workers, and fixes a
+  missing-completion bug.
+- 5/6 retries ExecEval transport/server errors instead of scoring them as
+  COMPILATION_ERROR.
+- 6/6 documents the new path.
+
+Separately (patches/safim/execeval/ in the tercel repo): ExecEval's
+Dockerfile no longer builds because Oracle's ".../java/21/latest/" URL is
+gone; a one-line pin to jdk-21.0.5 with a fixed sha256 fixes it. That is a
+PR for ntunlp/ExecEval.
+
+Tested (2026-12-20, tercel workstation, CPU llama.cpp build 6a72ead): the
+harness and CompletionServerModel ran end to end against llama-server with
+Qwen2.5-Coder-0.5B; ExecEval gold check 300/300 ground-truth solutions passed.
+Note: that workstation was later found to have faulty RAM, so these smoke
+tests must be repeated on sound hardware before the PR is sent.
+
+tercel (6):
+  model_utils: make torch/transformers/openai/tiktoken optional imports
+  ast_utils: support py-tree-sitter >= 0.22 with the same pinned
+    grammars
+  Add an OpenAI-compatible completion backend (llama-server, vLLM, ...)
+  evaluate.py: score items concurrently with --workers; fix missing
+    completions
+  exec_utils: retry ExecEval transport and server errors before scoring
+  README: document the completion-server backend on a current Python
+    stack
+
+ .gitignore             |   1 +
+ README.md              |  33 ++++++++++++
+ ast_utils.py           |  62 +++++++++++++++--------
+ evaluate.py            |  72 +++++++++++++-------------
+ exec_utils.py          |  52 +++++++++++++------
+ generate.py            |  39 +++++++++-----
+ model_utils.py         | 112 ++++++++++++++++++++++++++++++++++++++---
+ setup_tree_sitter.bash |  56 +++++++++++++++------
+ 8 files changed, 323 insertions(+), 104 deletions(-)
+ mode change 100644 => 100755 setup_tree_sitter.bash
+
+-- 
+2.48.1
+

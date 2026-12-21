@@ -1,0 +1,94 @@
+# Eval sets owned by the EvalSets harness: Real-FIM-Eval, own-repo FIM, abstain, latency.
+# Documented in docs/eval-sets.md. Results that use this file record its sha256.
+
+# ---------------------------------------------------------------------------
+# llama-server flags.
+# Batch sizes mirror llama.vscode's completion-server preset
+# (`-ub 1024 -b 1024 --ctx-size 0 --cache-reuse 256`, llama.vscode src/constants.ts),
+# because n_batch sets /infill's prefix/suffix truncation (prefix: last 768 tokens,
+# suffix: first 254 − |prompt| tokens).
+[server.quality]
+batch = 1024
+ubatch = 1024
+parallel = 8           # slots; quality runs send this many requests at once
+ctx = 65536            # unified KV pool; every slot may use all of it, so /infill never truncates the
+                       # extra context here (the editor's --ctx-size 0 gives 32768; ring buffers stay far below both)
+extra = ["--kv-unified"]
+
+[server.editor]        # the laptop latency replay: llama.vscode's completion preset
+batch = 1024
+ubatch = 1024
+ctx = 0                # --ctx-size 0 -> n_ctx_train (32768); -np auto -> 4 slots, unified KV
+cache_reuse = 256
+# The preset also passes `-dt 0.1` (KV defrag threshold); the pinned llama.cpp (6a72ead) no longer has
+# that flag (llama-server rejects it), so it is left out.
+extra = []
+
+# ---------------------------------------------------------------------------
+[realfim]
+data_dir = "data/real_fim_eval"
+revision = "a36062544c7ed6c4e5ffb8dad8536fc7777e1f36"
+ids_file = "configs/eval_sets_realfim_ids.json"
+max_middle_tokens = 4096
+# HF LFS sha256 of the snapshot files, checked on every load (workstation RAM is non-ECC; see worklog)
+sha256 = { add = "bd2ae46588c83c79bb4f99f967700377c4440c3607ad8550cb0334eb8c8a3f22", edit = "b4f19e8f40535b6421b7c847eebfb64c0be28aa59dc6f636e13fc6173a5b29c5" }
+
+[realfim.subsets.baseline]  # E01 "Other metrics"
+per_split = 1000
+seed = 20261220
+
+[realfim.subsets.fast]      # fast-eval subset for sweeps: a fixed random subset of `baseline`
+from = "baseline"
+per_split = 100
+seed = 20261221
+
+# ---------------------------------------------------------------------------
+[ownrepo]
+projects_dir = "~/projects"
+repos = ["quillwort", "yolo_amass", "fairings", "image-autocorrect", "race_simulator",
+         "MRP_mongoose", "openova", "seagul_one", "tool_detector"]
+# git authors counted as Nick (name or email, case-insensitive regex)
+author_re = "nikolaas|nibender|superpineappleperson|^nick$|^nick <"
+min_author_share = 0.8       # share of blamed lines by Nick for a file to qualify
+extensions = [".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh"]
+exclude_dir_parts = ["node_modules", "vendor", "vendored", "third_party", "third-party", "external",
+                     "cocoapi", "baseagent_java", "dist", "build", "site-packages", ".venv", "venv",
+                     "__pycache__", "models"]
+exclude_name_re = '(\.min\.(js|css)$|\.d\.ts$|_pb2\.py$|\.generated\.)'
+max_file_bytes = 200_000
+max_line_chars = 400         # files with any longer line are treated as generated/minified
+out_dir = "evals/own-repo"
+items_file = "evals/own-repo/ownrepo-v1.jsonl"
+manifest_file = "evals/manifests/ownrepo-files.json"
+seed = 20261220
+n_items = 800
+random_span_share = 0.3      # the rest are AST spans
+max_items_per_file = 6
+middle_max_lines = 8
+middle_max_chars = 400
+middle_max_tokens = 96       # leaves room inside llama.vscode's n_predict = 128
+ring_chunks = 16             # llama.vscode ring_n_chunks
+
+[abstain]
+items_file = "evals/own-repo/abstain-v1.jsonl"
+# public items are committed as (Real-FIM-Eval id, cursor offset) pairs only; text is rebuilt from the dataset
+public_items_file = "evals/abstain-public-v1.json"
+seed = 20261222
+n_own = 400
+n_public = 400
+max_items_per_file = 4
+
+# ---------------------------------------------------------------------------
+[fast]
+ownrepo = "all"             # the own-repo set is small enough to run whole
+abstain_own = 150           # first N ids of a fixed shuffle (seeded below)
+abstain_public = 150
+seed = 20261223
+
+# ---------------------------------------------------------------------------
+[latency]
+sessions_file = "configs/eval_sets_latency_sessions.json"        # committed spec (no code)
+sessions_private = "evals/own-repo/latency-sessions-v1.json"     # file text + keystrokes (private)
+seed = 20261224
+n_sessions = 9                # one per own repo
+episodes_per_session = 3

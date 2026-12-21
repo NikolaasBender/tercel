@@ -1,0 +1,44 @@
+From f99dc49f6d1203d56d9b7a3f7838fbde9ecf958c Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 22:48:40 -0500
+Subject: [PATCH 1/6] model_utils: make torch/transformers/openai/tiktoken
+ optional imports
+
+Only the Hugging Face and OpenAI-chat wrappers use them. Importing
+model_utils (and prompt_utils, which imports it) no longer requires the
+2024 GPU stack, so post-processing and HTTP backends work without it.
+---
+ model_utils.py | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/model_utils.py b/model_utils.py
+index 922055f..082fef9 100644
+--- a/model_utils.py
++++ b/model_utils.py
+@@ -2,11 +2,18 @@ import os
+ import time
+ from argparse import Namespace
+ 
+-import openai
+-import tiktoken
+-import torch
+-import transformers
+-from transformers import AutoModelForCausalLM, AutoTokenizer, NoBadWordsLogitsProcessor
++# The Hugging Face and OpenAI-chat wrappers need these; the HTTP completion backend does not.
++try:
++    import openai
++    import tiktoken
++except ImportError:
++    openai = tiktoken = None
++try:
++    import torch
++    import transformers
++    from transformers import AutoModelForCausalLM, AutoTokenizer, NoBadWordsLogitsProcessor
++except ImportError:
++    torch = transformers = None
+ 
+ 
+ class ModelWrapper:
+-- 
+2.48.1
+

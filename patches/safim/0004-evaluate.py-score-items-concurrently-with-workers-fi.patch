@@ -1,0 +1,168 @@
+From c2df143cde0bfee72a6faf61665bf2ce554b21ad Mon Sep 17 00:00:00 2001
+From: tercel <tercel@localhost>
+Date: Sun, 20 Dec 2026 22:55:49 -0500
+Subject: [PATCH 4/6] evaluate.py: score items concurrently with --workers; fix
+ missing completions
+
+The per-item scoring logic moves into evaluate_one(problem, completion),
+unchanged, so other harnesses can import it. --workers N runs N ExecEval
+requests at once (ExecEval itself runs NUM_WORKERS jobs in parallel); each
+thread gets its own HTTP session.
+
+A task id missing from the completions file used to reuse the previous
+item's completion (or raise NameError on the first item) after being
+labelled EMPTY; it is now scored as EMPTY and not passed.
+---
+ evaluate.py   | 72 ++++++++++++++++++++++++++-------------------------
+ exec_utils.py | 17 ++++++++----
+ 2 files changed, 49 insertions(+), 40 deletions(-)
+
+diff --git a/evaluate.py b/evaluate.py
+index abefe4b..5c02c34 100644
+--- a/evaluate.py
++++ b/evaluate.py
+@@ -2,8 +2,8 @@ import argparse
+ import ast
+ import json
+ import re
++from concurrent.futures import ThreadPoolExecutor
+ 
+-import tqdm
+ from tqdm import tqdm
+ 
+ from ast_utils import ErrorCheckVisitor, get_parser
+@@ -48,51 +48,53 @@ def syntax_match(code1, code2, lang):
+     return code1 == code2
+ 
+ 
++def evaluate_one(problem, completion):
++    """Score one completion ({"task_id", "completion"}, or None if missing) for one problem."""
++    if completion is None:
++        return {"task_id": problem["task_id"], "result": "EMPTY", "passed": False, "check_result": 0}
++    if "unit_tests" in problem and problem["unit_tests"]:
++        if completion['completion'] == problem["ground_truth"]:
++            result = "PASSED"
++            passed = True
++        else:
++            result, passed = run_test(problem, completion)
++    else:
++        if syntax_match(completion['completion'], problem["ground_truth"], problem["lang"]):
++            result = "EXACT_MATCH"
++            passed = True
++        else:
++            result = "WRONG_ANSWER"
++            passed = False
++    if not completion['completion'].strip() and not passed:
++        result = "EMPTY"
++    if problem["lang"] == "python" and not passed:
++        full_code = problem['eval_prompt'].replace("{{completion}}", completion['completion'])
++        if "unit_tests" in problem and not check_syntax(full_code):
++            result = "COMPILATION_ERROR"
++    return {"task_id": problem["task_id"], "result": result, "passed": passed, "check_result": 0}
++
++
+ def main():
+     parser = argparse.ArgumentParser()
+     parser.add_argument("completion_type", type=str)
+     parser.add_argument("completion_path", type=str)
+     parser.add_argument("output_path", type=str)
+     parser.add_argument("--port", type=int, default=5000)
++    parser.add_argument("--workers", type=int, default=1, help="concurrent ExecEval requests")
+     args = parser.parse_args()
+ 
+     build_execeval(args)
+ 
+     completions = {completion["task_id"]: completion for completion in stream_jsonl(args.completion_path)}
+-    pass_cnt, total = 0, 0
+-    results = []
+-    for problem in tqdm(load_dataset(args.completion_type)):
+-        if problem["task_id"] not in completions:
+-            result = "EMPTY"
+-            passed = False
+-        else:
+-            completion = completions[problem["task_id"]]
+-            if "unit_tests" in problem and problem["unit_tests"]:
+-                if completion['completion'] == problem["ground_truth"]:
+-                    result = "PASSED"
+-                    passed = True
+-                else:
+-                    result, passed = run_test(problem, completion)
+-            else:
+-                if syntax_match(completion['completion'], problem["ground_truth"], problem["lang"]):
+-                    result = "EXACT_MATCH"
+-                    passed = True
+-                else:
+-                    result = "WRONG_ANSWER"
+-                    passed = False
+-        if not completion['completion'].strip() and not passed:
+-            result = "EMPTY"
+-        if problem["lang"] == "python" and not passed:
+-            full_code = problem['eval_prompt'].replace("{{completion}}", completion['completion'])
+-            if "unit_tests" in problem and not check_syntax(full_code):
+-                result = "COMPILATION_ERROR"
+-        pass_cnt += int(passed)
+-        total += 1
+-        results.append(
+-            {
+-                "task_id": problem["task_id"], "result": result, "passed": passed, "check_result": 0
+-            }
+-        )
++    problems = load_dataset(args.completion_type)
++
++    def handle(problem):
++        return evaluate_one(problem, completions.get(problem["task_id"]))
++
++    with ThreadPoolExecutor(max_workers=args.workers) as pool:
++        results = list(tqdm(pool.map(handle, problems), total=len(problems)))
++    pass_cnt = sum(int(r["passed"]) for r in results)
++    total = len(results)
+ 
+     print(f"Pass {pass_cnt} / Total {total}")
+     print(f"Pass@1: {pass_cnt / total * 100 :.04f}%")
+diff --git a/exec_utils.py b/exec_utils.py
+index cc79237..a208b77 100644
+--- a/exec_utils.py
++++ b/exec_utils.py
+@@ -1,6 +1,7 @@
+ from argparse import Namespace
+ from dataclasses import dataclass, field
+ from enum import Enum
++import threading
+ from typing import List, Optional, Tuple, Union
+ 
+ import requests
+@@ -110,14 +111,20 @@ LANG_TO_COMPILER = {
+     "cpp": "GNU C++17", "csharp": "Mono C#", "java": "Java 17", "python": "PyPy 3"
+ }
+ 
+-execeval: APICommunication = None
++_execeval_url: Optional[str] = None
++_local = threading.local()  # one APICommunication (HTTP session) per thread (evaluate.py --workers)
++
++
++def get_execeval() -> APICommunication:
++    if not hasattr(_local, "execeval"):
++        _local.execeval = APICommunication(server_url=_execeval_url)
++    return _local.execeval
+ 
+ 
+ def run_test(problem, completion):
+-    global execeval
+     assert problem['task_id'] == completion['task_id']
+     code = problem['eval_prompt'].replace("{{completion}}", completion['completion'])
+-    result = execeval.execute_code(
++    result = get_execeval().execute_code(
+         LANG_TO_COMPILER[problem['lang']], code, problem['unit_tests'], task_id=problem['task_id']
+     )[0]
+     if not (isinstance(result, list) and isinstance(result[0], dict)):
+@@ -130,5 +137,5 @@ def run_test(problem, completion):
+ 
+ 
+ def build_execeval(args: Namespace):
+-    global execeval
+-    execeval = APICommunication(server_url=f"http://localhost:{args.port}")
++    global _execeval_url
++    _execeval_url = f"http://localhost:{args.port}"
+-- 
+2.48.1
+
