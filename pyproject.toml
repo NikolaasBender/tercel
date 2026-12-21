@@ -19,6 +19,7 @@ dependencies = [
   "datasketch>=1.6",
   "matplotlib>=3.8",
   "gguf>=0.10",
+  "sentencepiece>=0.2.3",
 ]
 
 [dependency-groups]

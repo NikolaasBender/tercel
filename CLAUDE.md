@@ -28,4 +28,6 @@ tercel distills Qwen2.5-Coder-0.5B into a ternary fill-in-the-middle (FIM) model
 ## Machines
 
 - **Training:** the workstation with an RTX 3090 (24 GB). Nothing is rented.
-- **Target:** XPS 13 7390, CPU only, running llama-server + llama.vscode.
+- **Target:** laptop XPS 13 9310 (i7-1185G7), CPU only, running llama-server + llama.vscode; `ssh nick@100.100.56.103`, work dir `~/tercel/`, lock `~/tercel/laptop.lock` ([D007](docs/decisions.md#d007-hardware-correction-the-laptop-is-an-xps-13-9310)).
+- **Workstation RAM is faulty** until [after-ram-fix.md](docs/after-ram-fix.md) step 0 is done. Don't trust or produce results there before that.
+- **GPU:** every CUDA process holds `/tmp/tercel-gpu.lock` for its whole lifetime. `tercel.eval.client` takes it automatically.

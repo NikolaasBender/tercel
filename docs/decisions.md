@@ -111,3 +111,95 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **GPU:** any GPU job longer than about 2 minutes or using more than 4 GB holds `flock /tmp/tercel-gpu.lock`. Throughput measurements need exclusive use of the GPU.
   - **llama.cpp:** pinned to one upstream commit, and every number records the build. Baselines and students run on the same build ([D009](#d009-quality-evals-run-on-the-workstation-the-laptop-measures-latency-and-spot-checks-numerics)).
   - **Decoding:** greedy (temperature 0) for every quality metric.
+
+## D012 Artifact integrity checks after silent bit flips on the workstation
+
+- **Date:** 2026-12-20 (about 23:00 EST)
+- **Context:** silent single-bit corruption on the workstation, found by SafimBaselines (items 1–3) and Student (item 4):
+  1. A bf16 GGUF conversion of Qwen2.5-Coder-0.5B had two values in `blk.0.ffn_up` that differed from the HF safetensors by one bit each (0x7CE0 vs 0x3CE0, 0xFA9B vs 0xBA9B; bit 14 in both cases). `llama-quantize` then aborted on an inf.
+  2. Repeating the same conversion gave a different sha256 each time, and one run died silently in the middle of a write.
+  3. A freshly downloaded `Qwen2.5-Coder-1.5B/model.safetensors` hashed to `550bec2f…`, against its LFS sha256 `535485b2…` from the HF API. The mismatch was stable across re-reads, so the file was corrupted when it was written. The parent re-hashed the cached file independently and got the same result. Pitfall for anyone checking: huggingface\_hub 2.8 names shared cache blobs by their **xetHash**, not their sha256, so the filename can't be used as the expected hash. Doing that caused a brief false alarm about the 0.5B file, which matches its LFS sha256 `aff8914e…`.
+  4. Student saw the same thing in CPU arithmetic under load (load average about 64 on 32 threads). A bool-mask `.sum()` over 358M codes came out at about 7.04e13, the true count plus 2^46. In a 200-trial repro of `(a != b).sum()` on a 4864×896 mask, one trial returned `0xa000000001f4` instead of 500 (`0x1f4`); bits 45 and 47 were set. `count_nonzero` on the same mask gave the correct count.
+
+  Bit 14 of a bf16 that sits at byte offset 4 of a 64-bit word is bit 46 of that word, so all four observations cluster around bits 45–47. That pattern fits one marginal memory data line, or an unstable memory or CPU overclock, better than a software bug. The workstation's RAM is non-ECC, and the kernel has no EDAC memory controller registered, so `dmesg` cannot report memory errors. The total of 82 GB suggests mixed DIMMs; that is unconfirmed, since `dmidecode` needs root.
+- **Decision:** until the hardware is cleared:
+  - Every downloaded file is checked against its published sha256.
+  - Every artifact made by a deterministic transform (GGUF conversion, quantization, ternary export, tokenized shards) is hashed. Anything used downstream is either produced twice with matching hashes, or verified against its stored checksum when reloaded.
+  - Corrupted files are moved to `data/quarantine/`, not deleted, and the details go in the work logs.
+  - A userspace RAM pattern test (`scripts/ramtest.py`) runs on the workstation, and Nick is asked to run memtest86+ and check the memory overclock (XMP/EXPO, mixed DIMMs).
+- **Consequences:** threats to validity in the paper, and a hardware gate before any training run. No training starts until the RAM tests clean, or the memory is underclocked or replaced and then tests clean. Training runs keep periodic checksums of their checkpoints.
+- **Confirmation, 2026-12-20 23:15:** the userspace test failed, with 6 bad words in 6 passes over 16 GiB (log `runs/ramtest/2026-12-20-16g.log`). The flipped bits were 41, 44, 45 and 46 in single-bit words, and one word had 8 bits flipped (bits 42–61). The failures cluster: 3 failing words lie within 1 KiB of each other (words 310528091–310528211), and 2 more within 2 KiB of each other (words 1821261417–1821261537). That points to weak physical regions. More evidence from the agents' work logs:
+  - the same file on disk hashed three different ways in about 15 minutes through the page cache (Inference);
+  - F32 conversions of bf16 data had nonzero low mantissa bits (Inference);
+  - host gcc crashed with internal compiler errors in 5 different files (Inference);
+  - 6 flipped bits sat in a cached Q8_0 GGUF (Data);
+  - Stack parquet files that match their sha256 on disk decoded to 23–25 rows with wrong hashes on each read (Data).
+
+  Nick reports the RAM is an old mixed set, probably 2×16 + 2×32 GB. **Every number produced on the workstation on 2026-12-20 is marked pre-fix and untrusted.** All work products must be regenerated after the fix. Code and tests carry over; they were run twice each.
+
+## D013 Ternary storage in GGUF, and SubLN as optional tensors on `qwen2`
+
+- **Date:** 2026-12-20
+- **Context:** the plan assumed TQ2\_0/TQ1\_0 for every ternary linear. Their 256-value blocks only fit rows that are a multiple of 256. Qwen2.5-0.5B's hidden size is 896 = 3.5 × 256, so only `ffn_down` (input width 4864 = 19 × 256) fits. Stock `llama-quantize` silently falls back to Q4\_0 for the other matrices, and Q4\_0 cannot store {−s, 0, +s} exactly: one sign comes back as −0.875·s. A Q6\_K embedding is impossible for the same reason (it also uses 256-value blocks).
+- **Decision:**
+  - Use TQ2\_0 where rows are multiples of 256 and Q2\_0 elsewhere. TQ1\_0 + PTQ1\_0 is the smaller option.
+  - Keep the per-tensor fp32 scale as a separate `<tensor>.scale` tensor, use a Q8\_0 tied embedding, and keep q/k/v biases and SubLN weights in F32.
+  - The architecture stays `qwen2`, with optional `attn_sub_norm`/`ffn_sub_norm` tensors and a `qwen2.activation_int8_per_token` flag. This keeps `/infill`, the FIM presets and the tokenizer working; an old build refuses the file rather than producing silent garbage.
+  - The upstream choice between this and a new arch stays open in [llama-cpp-design.md](llama-cpp-design.md). The patch series is in `patches/llama.cpp/0001–0004` (pinned to `6a72ead8`).
+- **Alternatives:** pad rows to 1024, Q4\_0 with d = s/7, a new quantization type.
+- **Evidence:** Inference's work log. The dummy student's GGUF is 249.6 MB, against 397.8 MB for the 0.5B Q4\_K\_M baseline. File sizes are deterministic, so they are unaffected by the RAM fault.
+- **Consequences:** the plan's "~200 MB" becomes ~250 MB with a Q8\_0 embedding. Laptop speed of Q2\_0 and of the per-token activation quantizer is unmeasured. A first workstation run decoded at 1.47 s/token under heavy load; this needs a laptop llama-bench before E02 or E12 use it.
+
+## D014 Gate 0 parity is judged on a briefly trained student, not the untrained dummy
+
+- **Date:** 2026-12-20
+- **Context:** the plan's Gate 0 asks the untrained dummy student to pass parity (top-1 ≥ 99%, mean KL < 0.01). After surgery, the untrained model is numerically chaotic under per-token int8 activations: two PyTorch evaluations that differ only in fp32 vs fp64 already give top-1 0.441 and mean KL 0.526. No runtime can meet the thresholds on it. With the activation quantizer off, llama.cpp F32 (exact attention, F32 KV) matches PyTorch at top-1 0.99988 and KL 6.3e-9 over 8,587 positions, which is the fp32/fp64 floor. The stock model at default settings gives 0.9993 / 2.1e-6. These runs are pre-fix (D012), so they count only as debugging evidence.
+- **Decision:** parity for Gate 0 is measured on the student exported from E03's 30-minute run. Report it at llama-server's default settings (flash attention auto, F16 KV), with an exact-attention diagnostic run alongside. The "serves `/infill` on the laptop" half of Gate 0 still uses the dummy.
+- **Alternatives:** loosen the thresholds for the dummy. Rejected, because thresholds calibrated on a chaotic model mean nothing.
+- **Consequences:** overrides the plan's Gate 0 wording ("the dummy student … passes parity"). Gate 0 now depends on E03's 30-minute run, which in turn waits for the RAM fix.
+
+## D015 Evaluation protocol details
+
+- **Date:** 2026-12-20
+- **Decision** (evidence in the SafimBaselines and EvalSets work logs):
+  - **SAFIM primary mode `infill`.** The request is what llama.vscode 0.0.82 sends, built by `infill_format.vscode_request`, on a server started with the extension's preset (`-b 1024 -ub 1024`, which gives 768 prefix and 254 suffix tokens). Settings: greedy, no `t_max_*` limits, `cache_prompt` off, one completion.
+  - **SAFIM post-processing.** Only llama.vscode's leading-space removal runs before SAFIM's own post-processing and execution. The extension's full display filtering is scored separately as `passed_vscode`. A `standard` mode (SAFIM's own prompt) is kept for comparison with published numbers.
+  - **Parallel slots.** Greedy outputs differed between runs with 8 server slots but were repeatable with 1 slot (pre-fix smoke test). After the fix, measure 1-slot vs 8-slot agreement on the fast subset; if it is below ~99%, evaluate with 1 slot.
+  - **Fast subset.** 1,060 SAFIM ids (block 300, control 300, api 310, block\_v2 150; seed 20261220, chosen without looking at any model output), plus EvalSets' own-repo and abstain ids.
+  - **Own-repo and abstain scoring.** Score what the editor would display. "Editor" decoding keeps llama.vscode's sampler chain but takes the top token, so the extension's built-in "stop if unsure" behaviour is kept; plain argmax is reported as secondary. Exact match is reported strict and normalized.
+  - **Real-FIM-Eval scoring.** Character-level perplexity of the true middle via forced decoding on llama-server (a grammar forces the exact middle tokens), with editor-style context truncation. Absolute values are not comparable with the AST-FIM paper's.
+  - **Single GGUF source.** Baseline GGUFs are built on the laptop: every download hash-checked, every output built twice and byte-identical. These files serve both quality and latency. The bf16 file's tensor data matches the workstation conversion byte for byte.
+- **Deviation:** SAFIM's published protocol samples at temperature 0.2; we use greedy ([D011](#d011-shared-conventions-for-phase-0-and-1-work)).
+
+## D016 E02 measures the editor as shipped
+
+- **Date:** 2026-12-21
+- **Context:** llama.vscode 0.0.82's defaults are expensive on a CPU:
+  - it requests 3 completions per suggestion, which `--cache-reuse` can't share, so each prompt is processed three times;
+  - after each suggestion it sends a speculative "future" request on the same server slot;
+  - each keystroke recomputes the suffix (170–260 tokens), because the typed text sits before it in the prompt.
+- **Decision:** E02's metric is the round-trip time of the main `/infill` requests in a replay of the extension's request logic as shipped: cancellation, client cache, future requests, ring buffer and warm-up. The replay covers 9 sessions and 3,436 keystrokes on Nick's files. Two changes to the extension's recommended server flags: `-dt 0.1` is dropped because this llama.cpp build rejects it, and an idle-load check runs before each model. One completion per request (`--n-cmpl 1`) is a secondary, labelled measurement.
+- **Consequences:** the student is judged against the editor as people actually run it. The replay still has to be checked against a real capture from Nick (E02 page); the open question is whether cursor moves also trigger requests.
+
+## D017 Phase 1 data settings
+
+- **Date:** 2026-12-20
+- **Decision** (evidence and pilot counts in [data.md](data.md)):
+  - **Competitive programming.** Remove competitive-programming code broadly, not only Codeforces, using path signals (judge names, problem ids such as `1669F/`) and content signals (judge URLs, stdin-solution templates). A date cutoff is not enough: The Stack contains `codeforces.com/1669F/solution.py` (contest 1669, April 2022) even though its window ends 2022-03-31.
+  - **Decontamination.** Drop files whose 13-gram containment is ≥ 0.5 in either direction against SAFIM, Real-FIM-Eval or the own-repo files; ignore n-grams that appear in more than 10 eval documents. Also exclude the Real-FIM-Eval repos and any repo named like one of Nick's.
+  - **FIM settings:**
+    - FIM rate 0.9 for teacher, distill and val, 0.5 for warm-up;
+    - 5% SPM, since llama-server sends PSM unless started with `--spm-infill`;
+    - 30% random spans (log-uniform lengths);
+    - 7% abstain examples whose target is only `<|endoftext|>`;
+    - middle capped at 256 tokens;
+    - sequence length 4096.
+  - **Extra context.** Ring chunks come from other files of the same repo, with synthetic absolute paths. The splits are repo-disjoint.
+  - **Integrity check.** Every Stack row's git blob sha1 is checked. After the fix, rows that decode identically on two reads are accepted even if their sha1 doesn't match, because about 1% of C# files never match (The Stack re-encoded them).
+- **Deviation from the plan:** `gonglinyuan/ast_fim` returns 404, so AST-FIM was re-implemented from the paper. The planned upstream PR to ast\_fim (Phase 1 open-source output) can't happen as written; the `/infill` formatter and abstain sampler will be offered another way, to be decided.
+- **Open:** 54% of pilot FIM examples had no extra-context chunks because the pilot saw only one shard per language. Re-measure on the full scan.
+
+## D018 Privacy of the own-repo eval data
+
+- **Date:** 2026-12-21
+- **Decision:** own-repo items, abstain items from Nick's code and latency session text stay in `evals/own-repo/` (gitignored). The per-file manifest (`evals/manifests/ownrepo-files.json`: paths, sha256 and git blob ids, no code) is also kept out of the public repo until Nick decides; decontamination reads it locally. Committed configs carry only repo names, commits, file hashes and line numbers. The parity prompts are excerpts of llama.cpp source (MIT) at the pinned commit.

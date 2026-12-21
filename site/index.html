@@ -25,7 +25,7 @@
     <a href="https://github.com/NikolaasBender/tercel/tree/main/docs/journal">Journal</a>
     <a href="https://github.com/NikolaasBender/tercel/blob/main/paper/claims.md">Claims</a>
   </nav>
-  <p class="status"><span class="dot"></span> Phase 0 &amp; 1 · nothing measured yet · updated 2026-12-20</p>
+  <p class="status"><span class="dot"></span> Phase 0 &amp; 1 · code built, laptop serves a ternary student · paused on a workstation RAM fault · updated 2026-12-21</p>
 </header>
 
 <main>
@@ -40,8 +40,8 @@
       <tr><td>Base model</td><td colspan="2">Qwen2.5-Coder-0.5B: 24 layers, hidden size 896, 151,936-token vocab, tied embeddings</td></tr>
       <tr><td>Linear weights</td><td>ternary, ~358M params</td><td>Q4_K_M</td></tr>
       <tr><td>Embedding table</td><td>~136M params, high precision</td><td>Q4_K_M</td></tr>
-      <tr><td>File size</td><td>~200 MB <span class="est">est.</span></td><td>~400 MB <span class="est">est.</span></td></tr>
-      <tr><td>Runs on</td><td colspan="2">XPS 13 7390, CPU only, llama-server + llama.vscode</td></tr>
+      <tr><td>File size</td><td>249.6 MB (TQ2_0 + Q2_0, Q8_0 embedding)</td><td>397.8 MB</td></tr>
+      <tr><td>Runs on</td><td colspan="2">XPS 13 9310 (i7-1185G7), CPU only, llama-server + llama.vscode</td></tr>
       <tr><td>Trained on</td><td colspan="2">one RTX 3090, 24 GB. Nothing rented.</td></tr>
     </tbody>
   </table>
@@ -56,7 +56,7 @@
       <tr><td>SAFIM pass@1 (mean of block, control, api)</td><td>≥</td><td class="na">–</td><td class="na">–</td></tr>
       <tr><td>Own-repo FIM exact match</td><td>≥</td><td class="na">–</td><td class="na">–</td></tr>
       <tr><td>Unwanted-suggestion rate, abstain set</td><td>≤</td><td class="na">–</td><td class="na">–</td></tr>
-      <tr><td>Median time to suggestion, llama.vscode</td><td>≤</td><td class="na">–</td><td class="na">–</td></tr>
+      <tr><td>Median time to suggestion, llama.vscode</td><td>≤</td><td>2.80 s</td><td class="na">–</td></tr>
     </tbody>
   </table>
 </section>
@@ -67,7 +67,7 @@
   <ol class="phases">
     <li class="next"><b>Phase 0 · prove the pipeline</b><span>Eval harness (SAFIM, Real-FIM-Eval, own-repo, abstain), baselines, XPS latency, llama.cpp graph for Qwen2 with SubLN and ternary weights, PyTorch↔GGUF parity.</span></li>
     <li class="next"><b>Phase 1 · data</b><span>~1.5B tokens of AST-masked FIM code, formatted exactly like llama-server <code>/infill</code> requests, 5–10% abstain examples, no Codeforces.</span></li>
-    <li class="gate"><b>Gate 0</b><span>An untrained ternary student serves <code>/infill</code> on the XPS; top-1 agreement ≥ 99%, mean KL &lt; 0.01.</span></li>
+    <li class="gate"><b>Gate 0</b><span>A ternary student serves <code>/infill</code> on the laptop (passed: 249.6 MB, 89.5 tok/s); top-1 agreement ≥ 99%, mean KL &lt; 0.01 against PyTorch, judged on a briefly trained student (pending).</span></li>
     <li><b>Phase 2 · teacher</b><span>bf16 AST-FIM fine-tune of the 0.5B model, kept only if it beats the stock model on SAFIM.</span></li>
     <li><b>Phase 3 · student surgery</b><span>BitLinear on q, k, v, o, gate, up, down; SubLN before o_proj and down_proj; ternary codes exported directly.</span></li>
     <li><b>Phase 4 · distillation</b><span>L = L<sub>CE</sub> + λL<sub>LD</sub> + γL<sub>AD</sub> with chunked losses, over 0.5–1B tokens, with flip-rate tracking.</span></li>

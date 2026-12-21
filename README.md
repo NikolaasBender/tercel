@@ -9,9 +9,14 @@ Qwen2.5-Coder-0.5B, distilled to weights in {−1, 0, +1} on a single RTX 3090.<
 
 ---
 
-**Goal.** Build a ternary Qwen2.5-Coder-0.5B that beats the stock model at Q4\_K\_M on FIM quality, at equal or lower latency, on a laptop CPU (XPS 13 7390, llama-server + llama.vscode). The method is [BitNet Distillation](https://arxiv.org/abs/2510.13998): BitLinear layers with SubLN, initialized from a bf16 FIM-tuned teacher, trained with cross-entropy, logit distillation and attention-relation distillation. Target size is about 200 MB, against about 400 MB for Q4\_K\_M (estimate).
+**Goal.** Build a ternary Qwen2.5-Coder-0.5B that beats the stock model at Q4\_K\_M on FIM quality, at equal or lower latency, on a laptop CPU (XPS 13 9310, i7-1185G7, llama-server + llama.vscode). The method is [BitNet Distillation](https://arxiv.org/abs/2510.13998): BitLinear layers with SubLN, initialized from a bf16 FIM-tuned teacher, trained with cross-entropy, logit distillation and attention-relation distillation. A ternary student GGUF measures 249.6 MB, against 397.8 MB for Q4\_K\_M.
 
-**Status (2026-12-20).** Project set up; nothing measured yet. Next: Phase 0 (eval harness, baselines, llama.cpp inference for Qwen2 with SubLN and ternary weights, parity test) and Phase 1 (AST-FIM data).
+**Status (2026-12-21).**
+
+- **Phase 0 and 1 code:** built and tested. It covers the eval harnesses (SAFIM via `/infill`, Real-FIM-Eval, own-repo, abstain, latency replay), the student surgery and direct ternary export, a llama.cpp fork for Qwen2 with SubLN and ternary weights, and the FIM data pipeline.
+- **Gate 0, serving half:** passed on the laptop.
+- **Laptop latency baseline:** 2.8 s median for Q4\_K\_M.
+- **Blocked:** a workstation RAM fault is delaying the baselines and training ([D012](docs/decisions.md), [after-ram-fix.md](docs/after-ram-fix.md)).
 
 **Open notebook.** This is a research project, and everything gets recorded for the paper:
 

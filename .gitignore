@@ -17,3 +17,7 @@ _site/
 # local builds and third-party checkouts (patches are exported to patches/)
 third_party/
 evals/cache/
+
+# own-repo file manifest lists paths in private repos; kept local until Nick decides (D018)
+evals/manifests/ownrepo-files.json
+scripts/__pycache__/
