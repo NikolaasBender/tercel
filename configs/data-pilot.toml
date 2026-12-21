@@ -1,0 +1,103 @@
+# Pilot FIM data build (~10M tokens): same pipeline as configs/data.toml, on shard 0 of each language.
+# uv run python -m tercel.data.build all --config configs/data-pilot.toml
+
+seed = 0
+work = "data/work/pilot"
+out = "data/shards-pilot"
+
+[tokenizer]
+name = "Qwen/Qwen2.5-Coder-0.5B"
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+
+[source]
+dataset = "bigcode/the-stack-dedup"
+revision = "17cad72c886a2858e08d4c349a00d6466f54df63"
+root = "data/raw/the-stack-dedup"
+languages = ["python", "typescript", "cpp", "java", "javascript", "c-sharp", "c", "go", "rust", "shell"]
+shards = [0]
+
+# D010 token shares (of REAL tokens per split, by the current file's language)
+[mix]
+python = 0.40
+typescript = 0.12
+cpp = 0.12
+java = 0.10
+javascript = 0.08
+c-sharp = 0.05
+c = 0.04
+go = 0.03
+rust = 0.03
+shell = 0.03
+
+# REAL tokens per split; repos are assigned to splits in these proportions
+[splits]
+val = 1_000_000
+teacher = 2_000_000
+distill = 3_000_000
+warmup = 4_000_000
+
+# fraction of repos (by stable hash of the repo name) that become candidates, per language
+[select]
+n_buckets = 8
+python = 0.25
+typescript = 0.25
+cpp = 0.25
+java = 0.25
+javascript = 0.25
+c-sharp = 0.25
+c = 0.25
+go = 0.25
+rust = 0.25
+shell = 0.25
+
+[filters]
+count_all_content_filters = true
+
+[filters.quality]
+max_avg_line_length = 100.0
+max_max_line_length = 1000
+min_alphanum_fraction = 0.25
+max_bytes = 200_000
+min_lines = 5
+
+[exclude]
+owners = ["NikolaasBender"]
+# Nick's local repos (evals/manifests/ownrepo-files.json) and their GitHub names, any owner
+own_repo_basenames = ["quillwort", "yolo_amass", "fairings", "image-autocorrect", "race_simulator", "noah-fast", "MRP_mongoose", "openova", "seagul_one", "tool_detector", "Tool-Detector"]
+
+[decon]
+safim_dir = "data/decon/safim"
+realfim_dir = "data/real_fim_eval"
+ownrepo_manifest = "evals/manifests/ownrepo-files.json"
+projects_dir = "~/projects"
+index = "data/decon/evalindex-n13"
+n = 13
+max_df = 10
+threshold = 0.5
+report_thresholds = [0.1, 0.2, 0.3, 0.5, 0.8]
+
+# llama-server flags the examples are rendered for (llama.vscode --fim-qwen-*-default preset)
+[server]
+n_batch = 1024
+n_ctx = 32768
+n_predict = -1
+
+[pack]
+seq_len = 4096
+seqs_per_shard = 12288
+
+[fim.default]
+fim_rate = 0.9
+abstain_rate = 0.07
+random_span_rate = 0.3
+single_node_share = 0.5
+spm_rate = 0.05
+max_middle_bytes = 1024
+max_middle_tokens = 256
+p_no_chunks = 0.10
+p_few_chunks = 0.30
+p_same_file_chunk = 0.35
+abstain_line_end_share = 0.7
+
+[fim.warmup]
+fim_rate = 0.5
