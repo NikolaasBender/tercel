@@ -1,0 +1,43 @@
+# E03 re-run of the distillation-sweep configs whose timed window overlapped other GPU processes
+# (unlocked llama-server / parity runs held 1-9 GB beside the benchmark; see docs/experiments/E03-throughput.md).
+# Same settings as bench_distill_sweep.toml. Run under the GPU lock with nothing else on the GPU:
+# HF_HUB_OFFLINE=1 flock /tmp/tercel-gpu.lock uv run python scripts/bench_throughput.py configs/bench_distill_rerun.toml
+
+[defaults]
+mode = "distill"
+grad_ckpt = true
+chunk = 1024
+warmup_steps = 5
+duration_s = 150.0
+
+[[run]]
+name = "d2048_mb1"
+seq_len = 2048
+micro_batch = 1
+
+[[run]]
+name = "d2048_mb2"
+seq_len = 2048
+micro_batch = 2
+
+[[run]]
+name = "d2048_mb4"
+seq_len = 2048
+micro_batch = 4
+
+[[run]]
+name = "d2048_mb8"
+seq_len = 2048
+micro_batch = 8
+
+[[run]]
+name = "d4096_mb1"
+seq_len = 4096
+micro_batch = 1
+
+# d4096_mb2 crashed in the sweep (CUBLAS_STATUS_NOT_SUPPORTED in cublasLtMatmulAlgoGetHeuristic during the
+# teacher forward, while other processes were on the GPU); re-run once.
+[[run]]
+name = "d4096_mb2"
+seq_len = 4096
+micro_batch = 2

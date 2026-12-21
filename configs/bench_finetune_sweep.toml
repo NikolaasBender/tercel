@@ -1,0 +1,36 @@
+# E03 teacher fine-tune throughput: stock Qwen2.5-Coder-0.5B, full fine-tune, fp32 master weights + AdamW (fused),
+# bf16 autocast, CE only through the fused chunked LM-head loss. Short sweep, then bench_finetune.toml at the best.
+# Run: HF_HUB_OFFLINE=1 flock /tmp/tercel-gpu.lock uv run python scripts/bench_throughput.py configs/bench_finetune_sweep.toml
+
+[defaults]
+mode = "finetune"
+grad_ckpt = true
+chunk = 1024
+warmup_steps = 5
+duration_s = 75.0
+
+[[run]]
+name = "f2048_mb2"
+seq_len = 2048
+micro_batch = 2
+
+[[run]]
+name = "f2048_mb4"
+seq_len = 2048
+micro_batch = 4
+
+[[run]]
+name = "f2048_mb8"
+seq_len = 2048
+micro_batch = 8
+
+[[run]]
+name = "f4096_mb2"
+seq_len = 4096
+micro_batch = 2
+
+[[run]]
+name = "f2048_mb2_nockpt"
+seq_len = 2048
+micro_batch = 2
+grad_ckpt = false
