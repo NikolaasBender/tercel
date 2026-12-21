@@ -70,3 +70,44 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Context:** quillwort's docs use Obsidian `[[wiki links]]`. This repo is public, and GitHub doesn't render wiki links.
 - **Decision:** use relative Markdown links everywhere in this repo.
 - **Consequences:** the docs still open fine in Obsidian, since it follows relative links too.
+
+## D007 Hardware correction: the laptop is an XPS 13 9310
+
+- **Date:** 2026-12-20
+- **Context:** the plan says "XPS 13 7390". Reading the laptop's DMI data over SSH shows otherwise.
+- **Decision:** record the real hardware and use it everywhere from now on. Laptop: Dell XPS 13 **9310**, Intel Core i7-1185G7 (Tiger Lake, 4 cores / 8 threads, up to 4.8 GHz, AVX2 + AVX-512), 15 GB RAM, Ubuntu 24.04.5, kernel 7.0.0-44. Workstation: AMD Ryzen 9 3950X (16 cores / 32 threads), 76 GB RAM, RTX 3090 24 GB, driver 570.195.03 (CUDA 12.8).
+- **Consequences:** the target device keeps the plan's role; only its name changes. The laptop has AVX-512, which llama.cpp's CPU kernels can use. It also had only ~2 GB of RAM free when checked, so latency runs must note what else is running.
+
+## D008 Surgery code is written in Phase 0, inside this repo
+
+- **Date:** 2026-12-20
+- **Context:** the Phase 0 parity test (E04) and throughput benchmark (E03) both need the ternary student in PyTorch: BitLinear, SubLN, export. The plan puts student surgery in Phase 3 and the trainer in the separate `creance` repo ([D002](#d002-trainer-name-creance)).
+- **Decision:** write the surgery, fake-quant forward pass and direct ternary export now, under `src/tercel/student/`. They move to `creance` when that repo is created, at the latest by Phase 3. The `/infill` eval harness likewise lives under `src/tercel/eval/` until the SAFIM PR is sent, and is spun out as its own repo then.
+- **Alternatives:** create both repos now. Rejected: their interfaces will change during Phase 0, and one repo keeps the record in one place.
+- **Consequences:** Phase 3 shrinks to wiring a trained teacher into code that is already tested.
+
+## D009 Quality evals run on the workstation; the laptop measures latency and spot-checks numerics
+
+- **Date:** 2026-12-20
+- **Context:** the plan says all success criteria are measured on the laptop. SAFIM has 8,781 block, 8,629 control, 310 api and 4,571 block\_v2 items, about 22k in total (datasets-server, 2026-12-20). A full run of a 0.5B model on the i7-1185G7 would take about a day per model (estimate), and Phase 0 alone has four baselines.
+- **Decision:** quality metrics (SAFIM, Real-FIM-Eval, own-repo, abstain) are measured on the workstation, running the **same GGUF files** through llama-server with greedy decoding. The laptop measures latency. It also runs the fast-eval subset for each model, to confirm its CPU numerics match the workstation's within noise. Any gap larger than noise is reported.
+- **Alternatives:** run everything on the laptop (too slow), or report workstation numbers without a cross-check (hides backend numerics differences, which matter for ternary kernels).
+- **Consequences:** overrides "all measured on the XPS" in the plan's *Success criteria* for the three quality metrics. The latency criterion is unchanged.
+
+## D010 Corpus: The Stack dedup v1.2, weighted toward Nick's and SAFIM's languages
+
+- **Date:** 2026-12-20
+- **Context:** Phase 1 needs a permissively licensed code corpus, weighted toward the languages Nick writes. Language counts across his repos in `~/projects`: mostly Python, then TS/TSX, Java and C++. SAFIM covers Python, Java, C++ and C#.
+- **Decision:** `bigcode/the-stack-dedup` (permissive licenses only, near-deduplicated, opt-outs honored; Nick accepted the terms on 2026-12-20). Target token shares: Python 40%, TypeScript 12%, C++ 12%, Java 10%, JavaScript 8%, C# 5%, C 4%, Go 3%, Rust 3%, Shell 3%.
+- **Alternatives:** `codeparrot/github-code-clean` (no gate, but older and filtered less), The Stack v2 (needs bulk download from Software Heritage).
+- **Consequences:** the shares are a starting guess and are not tuned.
+
+## D011 Shared conventions for Phase 0 and 1 work
+
+- **Date:** 2026-12-20
+- **Decision:**
+  - **Python env:** `uv` with Python 3.12; dependencies live in `pyproject.toml`. To add one, run `flock /tmp/tercel-uv.lock uv add <pkg>`.
+  - **Layout:** `src/tercel/{student,data,eval}`, `tests/`, `configs/` and `scripts/`. Run outputs go in `runs/` and data in `data/`, both gitignored. Local llama.cpp checkouts go in `third_party/` (gitignored); patches are exported to `patches/`.
+  - **GPU:** any GPU job longer than about 2 minutes or using more than 4 GB holds `flock /tmp/tercel-gpu.lock`. Throughput measurements need exclusive use of the GPU.
+  - **llama.cpp:** pinned to one upstream commit, and every number records the build. Baselines and students run on the same build ([D009](#d009-quality-evals-run-on-the-workstation-the-laptop-measures-latency-and-spot-checks-numerics)).
+  - **Decoding:** greedy (temperature 0) for every quality metric.

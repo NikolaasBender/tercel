@@ -13,3 +13,7 @@ __pycache__/
 *.pyc
 .ruff_cache/
 _site/
+
+# local builds and third-party checkouts (patches are exported to patches/)
+third_party/
+evals/cache/
