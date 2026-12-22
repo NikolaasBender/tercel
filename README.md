@@ -11,12 +11,16 @@ Qwen2.5-Coder-0.5B, distilled to weights in {−1, 0, +1} on a single RTX 3090.<
 
 **Goal.** Build a ternary Qwen2.5-Coder-0.5B that beats the stock model at Q4\_K\_M on FIM quality, at equal or lower latency, on a laptop CPU (XPS 13 9310, i7-1185G7, llama-server + llama.vscode). The method is [BitNet Distillation](https://arxiv.org/abs/2510.13998): BitLinear layers with SubLN, initialized from a bf16 FIM-tuned teacher, trained with cross-entropy, logit distillation and attention-relation distillation. A ternary student GGUF measures 249.6 MB, against 397.8 MB for Q4\_K\_M.
 
-**Status (2026-12-21).**
+**Status (2026-12-22).**
 
 - **Phase 0 and 1 code:** built and tested. It covers the eval harnesses (SAFIM via `/infill`, Real-FIM-Eval, own-repo, abstain, latency replay), the student surgery and direct ternary export, a llama.cpp fork for Qwen2 with SubLN and ternary weights, and the FIM data pipeline.
-- **Gate 0, serving half:** passed on the laptop.
-- **Laptop latency baseline:** 2.57 s median time to suggestion for Q4\_K\_M ([E02](docs/experiments/E02-latency.md)).
-- **Blocked:** a workstation RAM fault is delaying the baselines and training ([D012](docs/decisions.md), [after-ram-fix.md](docs/after-ram-fix.md)).
+- **Workstation RAM fault:** found (one bad 32 GB DIMM) and fixed. Everything from before the fix is being regenerated ([D022](docs/decisions.md#d022-the-bad-dimm-one-teamgroup-ud4-3200-32-gb-stick-pending-a-swap-check), [D023](docs/decisions.md#d023-hardware-cleared-48-gb-without-the-bad-stick-d012-restrictions-lifted)).
+- **Measured on the fixed hardware:**
+  - BitDistill distillation fits in 14 GiB on the 3090, at 474M tokens/day.
+  - A bf16 cast at export reverts every small update, so the trainer exports ternary codes directly.
+  - llama-server's batched serving is not deterministic under greedy decoding, so evals run on single-slot servers.
+- **Gate 0:** serving passed on the laptop; the parity numbers on a briefly trained student are running.
+- **Laptop latency baseline:** 2.57 s median time to suggestion for Q4\_K\_M ([E02](docs/experiments/E02-latency.md)). The SAFIM baselines are running.
 
 **Open notebook.** This is a research project, and everything gets recorded for the paper:
 
