@@ -286,3 +286,19 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Exports are deterministic:** `export.py` canonicalizes the header (sorted metadata keys). Every export is checked by double export or by a reload-and-rewrite round trip before anything consumes it.
   - **Training runs** save their summary before the export step, so a failed export check no longer loses the run summary.
 - **Open:** a re-time of 2048 × 8 on an idle host would separate the DIMM layout from host load. It's optional; do it only if throughput becomes the bottleneck.
+
+## D026 Build acceptance, thread-count invariance, and how Gate 0 parity is judged
+
+- **Date:** 2026-12-22
+- **Context:** Inference2's post-fix work.
+  - All four llama.cpp builds were rebuilt from clean directories, with no compiler crashes (pre-fix: 4 in 5 attempts).
+  - Fork and upstream give bit-identical logits on all 155,134 positions of the 200 parity prompts (regression check passes).
+  - llama.cpp logits are bit-identical at 16, 8 and 3 threads, and the PyTorch reference at 16, 8 and 4.
+  - A 3-prompt smoke test of the briefly trained student (608 steps; 1,695 positions; not a result) gave top-1 0.868 and mean KL 0.0237 for the Gate 0 configuration, against thresholds of ≥ 0.99 and < 0.01. Turning the llama.cpp-side activation quantizer off gave 0.881 / 0.0158. The reference's mean entropy is 5.17 nats.
+- **Decision:**
+  - **Builds:** a build counts only after `scripts/llama.sh --verify cpu|cuda` (two O_DIRECT reads of every binary agree with its `SHA256SUMS`). Bytecode caches (`.pyc`) count as derived artifacts and are purged after any memory fault.
+  - **Threads:** changing the llama.cpp or PyTorch thread count is not a protocol deviation for E04, since both are measured bit-invariant.
+  - **Gate 0 thresholds stay fixed.** If the full runs confirm the smoke signal, the thresholds are not loosened before the fp32-vs-fp64 noise floor of this student is measured.
+    - If PyTorch disagrees with itself at a comparable level, the student is still too undertrained or uncertain for a logit-parity gate (C14), and the next step is a longer-trained student.
+    - If the llama.cpp gap is clearly above the noise floor, the diagnostic groups (activation quantizer on/off, exact attention, KV type, embedding type) locate it and the fix goes into the fork.
+- **Consequences:** Gate 0's parity half stays open until the grouped runs and the noise floor are in (`runs/inference2/chain-e04b.log`).
