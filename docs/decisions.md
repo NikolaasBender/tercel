@@ -263,3 +263,26 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - The workstation now has 48 GB (was 80), so data-build and eval parallelism shrink.
   - The bad stick is out. Replace it under warranty to get back to 80 GB, then re-run `dimm_check` (`ROUNDS=3`) after installing the replacement.
   - The laptop is offline, so the baseline GGUFs are rebuilt on the workstation (double conversion) and become the E01 source. The tensor data is compared with the laptop files when the laptop returns. This partly overrides [D015](#d015-evaluation-protocol-details) ("laptop GGUFs as single source").
+
+## D024 Tokenization follows llama.cpp: no Unicode normalization
+
+- **Date:** 2026-12-22
+- **Context:** Data2 found that the HF Qwen2.5 tokenizer applies NFC normalization to its input, while llama.cpp `6a72ead8` does not (checked against the server's `/tokenize`). For example, U+2000 becomes U+2002, and `e`+U+0301 becomes `é`. `InfillTokenizer`, which uses the HF tokenizer, therefore produced token ids the server never sees for any non-NFC text. It turned up when the pilot's validate step found one left-to-right window that wasn't a substring of its source file. The 678/678 token-exact `verify_infill` result from 2026-12-20 didn't catch it, because none of its requests contained non-NFC text.
+- **Decision:** contract C4's tokenization is llama.cpp's. `src/tercel/infill_format.py` sets `normalizer=None` on both of its tokenizer copies, and a regression test covers non-NFC input. Everything rendered through `InfillTokenizer` is regenerated with the fix: training shards (Data2), eval items whose token-count filters could change (Evals2), and `configs/parity_prompts.jsonl` (Inference2). Each reports whether its hashes changed.
+- **Evidence:** in the pilot scan (shard 0 of each language, 25% of repos), 33 of 228,259 kept files (0.0145%) contain non-NFC text: Python 7, Rust 5, Shell 5, Java 4, JavaScript 4, TypeScript 4, C++ 2, C 1, Go 1, C# 0. It was found through 1 of 1,200 validate samples (`kiwi0fruit/open-fonts`, `sourcing_code_pro.py`, U+2000→U+2002). The count for the full corpus is in Data2's report.
+- **Downstream checks:** `configs/parity_prompts.jsonl` re-rendered with the fix keeps sha `10d1bcb6…` (no non-NFC prompts; Inference2). The eval sets, rebuilt twice more with the fix, keep every hash and change 0 items; none of the 356 own-repo files has non-NFC text (Evals2). Only the training shards change.
+- **Consequences:** the student trains on exactly the token ids the server will feed it. The throughput benchmark tokenizes with the raw HF tokenizer (`scripts/bench_throughput.py`), which is harmless for a throughput measurement. Any future trainer must read its token ids from the shards, not re-tokenize.
+
+## D025 Training budgets from post-fix E03; deterministic exports
+
+- **Date:** 2026-12-22
+- **Evidence:** E03 was re-run on the repaired workstation (Student2):
+  - distillation 5,366 tok/s at 2048 × 8 in the sweep, and 5,490 tok/s (474M tokens/day) over the 30-minute run;
+  - fine-tuning 10,246 tok/s (885M/day) at 2048 × 2 without checkpointing.
+
+  That's 2–12% below the pre-fix figures, with identical memory and identical GPU clocks, temperature and utilisation. Power was about 6 W lower. The likely cause is host-side, either the 3-DIMM 2133 MT/s layout or co-running agents (host load 13–35), and it wasn't separated. The first two exports of the same model differed only in the order of keys in the safetensors header metadata.
+- **Decision:**
+  - **Planning budgets:** 474M tokens/day for distillation and 885M/day for fine-tuning, ±10% for host load. A 0.5B-token distillation run takes about 1.05 days, 1B about 2.1 days. The plan's estimates (430M and 580M) are superseded.
+  - **Exports are deterministic:** `export.py` canonicalizes the header (sorted metadata keys). Every export is checked by double export or by a reload-and-rewrite round trip before anything consumes it.
+  - **Training runs** save their summary before the export step, so a failed export check no longer loses the run summary.
+- **Open:** a re-time of 2048 × 8 on an idle host would separate the DIMM layout from host load. It's optional; do it only if throughput becomes the bottleneck.

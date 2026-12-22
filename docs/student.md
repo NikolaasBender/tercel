@@ -102,4 +102,35 @@ Memory: one relation tensor is B × A_r × W² fp32 = 14 × 1024² × 4 B = 59 M
 
 `bf16_cast.directed_update_study(weights, lr, steps)` moves each latent by `steps · lr` in a fixed random direction (the size of `steps` Adam updates under a consistent gradient sign, before any bias correction) and compares `codes(W)` (direct export) with `codes(bf16(W))` (an exporter that casts to bf16 first, as TII's onebitllms does). The mechanism: the stock latents are bf16 values, and an update smaller than half a bf16 ulp of the weight (≈ 6e-5 for |w| ≈ 0.02) rounds straight back to the original value, so every code flip it caused is lost.
 
-Status (2026-12-20): only the tiny-model version (the unit test `test_bf16_cast_reverts_small_updates`) has been run; one step of 1e-5 flipped 0.059% of codes and the bf16-cast export reverted 100% of those flips. The run on the real 0.5B produced corrupted counts on the workstation's faulty RAM ([D012](decisions.md)) and must be re-run after the hardware fix: `uv run python -m tercel.student.bf16_cast --lrs 1e-6,1e-5,3e-5,1e-4 --steps 1,10,100,1000` (on the GPU, under the GPU lock). Every count in the study is now taken two independent ways and must agree.
+Pre-fix status (2026-12-20, superseded): only the tiny-model unit test (`test_bf16_cast_reverts_small_updates`) was trusted. In it, one step of 1e-5 flipped 0.059% of codes, and the bf16-cast export reverted 100% of those flips. The 0.5B run produced corrupted counts on the faulty RAM ([D012](decisions.md)); its output is kept in `runs/bf16-cast-prefix/`.
+
+### Results on the real 0.5B (post-fix, 2026-12-22)
+
+Command: `HF_HUB_OFFLINE=1 flock /tmp/tercel-gpu.lock uv run python -m tercel.student.bf16_cast --lrs 1e-6,1e-5,3e-5,1e-4 --steps 1,10,100,1000`. Setup: RTX 3090, git `156318f-dirty`, torch 2.14.1+cu126; 357,826,560 codes (all 168 q/k/v/o/gate/up/down weights of Qwen2.5-Coder-0.5B snapshot `8123ea2e`), seed 0, about 80 s per run. Output: `runs/bf16-cast/study-0.5b.jsonl`.
+
+Integrity checks:
+- Every count was taken two ways (`count_nonzero` and an int32→int64 sum), and the run raises on any disagreement. None occurred.
+- The run was repeated (`study-0.5b.run2.jsonl`). Both outputs are byte-identical, sha256 `0b2784a1…`.
+- The one pre-fix row that the RAM fault did not corrupt in an obvious way (lr 1e-6, 1 step) matches exactly.
+
+The update is `W0 + steps·lr·d`, so the result depends only on the displacement `steps·lr`. Runs with equal products gave identical rows (for example, 1e-6×100, 1e-5×10 and 1e-4×1). The 16 runs therefore cover 10 distinct displacements:
+
+| displacement steps·lr | runs (lr × steps) | flipped (direct export vs init) | differ (direct vs bf16-cast) | flips reverted by the cast |
+| --- | --- | --- | --- | --- |
+| 1e-6 | 1e-6×1 | 0.0055 % | 0.0055 % | **100 %** |
+| 1e-5 | 1e-6×10, 1e-5×1 | 0.038 % | 0.038 % | **100 %** |
+| 3e-5 | 3e-5×1 | 0.121 % | 0.036 % | 26.9 % |
+| 1e-4 | 1e-6×100, 1e-5×10, 1e-4×1 | 0.410 % | 0.049 % | 6.3 % |
+| 3e-4 | 3e-5×10 | 1.23 % | 0.020 % | 0.16 % |
+| 1e-3 | 1e-6×1000, 1e-5×100, 1e-4×10 | 4.08 % | 0.045 % | 0.57 % |
+| 3e-3 | 3e-5×100 | 12.2 % | 0.036 % | 0.24 % |
+| 1e-2 | 1e-5×1000, 1e-4×100 | 38.1 % | 0.038 % | 0.03 % |
+| 3e-2 | 3e-5×1000 | 65.3 % | 0.051 % | 0 % |
+| 1e-1 | 1e-4×1000 | 66.7 % | 0.020 % | 0 % |
+
+Reading for C12:
+- **Small total movement is erased completely.** Up to a displacement of 1e-5, which is one Adam step at lr 1e-5 or ten at lr 1e-6, the bf16-cast export reverts every code flip that training caused. The latents start bf16-representable, and the move is below half a bf16 ulp.
+- At 3e-5 it still erases about a quarter of the flips, and at 1e-4 about 6 %.
+- Beyond that, the reverted share falls below 1 %. A floor remains: about 0.02–0.05 % of all codes (~70k–180k weights) differ between the two exports at every displacement, because bf16 rounding of the weight and of the absmean scale moves values across the ±Δ/2 thresholds in either direction.
+- So a bf16-cast export is lossy for any student. It is catastrophic (100 % of training's effect lost) exactly in the low-lr / few-step regime of short fine-tunes and late-training updates. The direct fp32 export has no such loss by construction.
+- Context from the 30-minute E03 run (lr 1e-5, warm-up 5, [E03](experiments/E03-throughput.md)): 0.22–0.34 % of codes flip per 100 steps.

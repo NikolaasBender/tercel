@@ -57,6 +57,23 @@ def ternary_state_dict(model: Qwen2ForCausalLM) -> dict[str, torch.Tensor]:
     return out
 
 
+def canonicalize_safetensors_header(path: str | Path) -> None:
+    """Sort the `__metadata__` keys of a safetensors header in place. safetensors serializes the metadata dict
+    in hash-map order, which varies between calls, so two exports of the same model differed only there
+    (worklog 2026-12-22-Student2). Tensor entries and data are untouched; the header length is unchanged."""
+    with open(path, "r+b") as f:
+        n = int.from_bytes(f.read(8), "little")
+        raw = f.read(n)
+        header = json.loads(raw)
+        if "__metadata__" in header:
+            header["__metadata__"] = dict(sorted(header["__metadata__"].items()))
+        new = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode()
+        if len(new) != len(raw.rstrip(b" ")):
+            raise RuntimeError(f"{path}: unexpected safetensors header layout")
+        f.seek(8)
+        f.write(new + b" " * (n - len(new)))
+
+
 def export_ternary_v1(model: Qwen2ForCausalLM, out_dir: str | Path, tokenizer_dir: str | Path | None = None) -> Path:
     """Write `config.json` + `model.safetensors` (C1). Optionally copy tokenizer files from `tokenizer_dir`
     so the directory is self-contained for llama.cpp's converter."""
@@ -66,6 +83,7 @@ def export_ternary_v1(model: Qwen2ForCausalLM, out_dir: str | Path, tokenizer_di
     out.mkdir(parents=True, exist_ok=True)
     tensors = ternary_state_dict(model)
     save_file(tensors, str(out / "model.safetensors"), metadata={"format": "pt", "tercel_format": FORMAT})
+    canonicalize_safetensors_header(out / "model.safetensors")
     cfg = model.config.to_dict()
     cfg["tercel"] = tercel_config()
     cfg["architectures"] = ["Qwen2ForCausalLM"]

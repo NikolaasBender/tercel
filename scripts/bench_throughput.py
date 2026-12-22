@@ -34,6 +34,7 @@ import os
 import platform
 import random
 import statistics
+import shutil
 import subprocess
 import sys
 import threading
@@ -341,12 +342,21 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
             "host_load1_mean": statistics.fmean(smi.load1) if smi.load1 else None,
             "other_gpu_procs_during_timing_mib": {str(k): v for k, v in smi.intruders.items()},
         })
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")  # kept even if export fails
     if cfg["export"] and cfg["mode"] == "distill" and status == "ok":
-        exp = export_ternary_v1(student, out_dir / "student-ternary-v1", tokenizer_dir=base)
-        sums = subprocess.run(["sha256sum", *sorted(p.name for p in exp.iterdir())], cwd=exp,
-                              capture_output=True, text=True, check=True).stdout
-        (exp / "SHA256SUMS").write_text(sums)
+        # Export twice from the same in-memory student; the two exports must hash identically (D012 practice).
+        sums = []
+        for d in ("student-ternary-v1", "student-ternary-v1.check"):
+            exp = export_ternary_v1(student, out_dir / d, tokenizer_dir=base)
+            sums.append(subprocess.run(["sha256sum", *sorted(p.name for p in exp.iterdir())], cwd=exp,
+                                       capture_output=True, text=True, check=True).stdout)
+        if sums[0] != sums[1]:
+            raise RuntimeError(f"export not reproducible:\n{sums[0]}\n{sums[1]}")
+        shutil.rmtree(out_dir / "student-ternary-v1.check")
+        exp = out_dir / "student-ternary-v1"
+        (exp / "SHA256SUMS").write_text(sums[0])
         summary["export_dir"] = str(exp.relative_to(ROOT))
+        summary["export_double_checked"] = True
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
