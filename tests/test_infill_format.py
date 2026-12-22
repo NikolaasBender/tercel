@@ -151,6 +151,14 @@ def test_control_token_text_is_not_parsed(tok):
     assert tok.parsed("<|fim_prefix|>") == [fim_pre]
 
 
+def test_no_unicode_normalization(tok):
+    # llama-server /tokenize at LLAMA_CPP_SHA (CPU build, 2026-12-22): no NFC, unlike the HF tokenizer
+    # (which would map U+2000 to U+2002 and compose "e" + U+0301)
+    s = "u'\u2000' cafe\u0301 \u212b \ufb01"
+    assert tok.raw(s) == [84, 6, 378, 222, 6, 40930, 53839, 28653, 104, 32495, 70731]
+    assert tok.decode(tok.raw(s)) == s
+
+
 def test_render_layout_psm_spm(tok):
     body = vscode_request("a = 1\nb = ", "2\n", [{"filename": "/p/x.py", "text": "y = 3\n"}])
     ids = tok.ids

@@ -321,3 +321,21 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - Results are reproducible bit for bit.
   - About 2.5% of items flip pass/fail just from batching, which sets the noise floor for comparing models under multi-slot serving. Any comparison between tercel and a baseline at the 1–2 point level must use single-slot runs.
   - This is a methods finding for the paper (C16).
+
+## D028 Phase 1 post-fix data: drop integrity mismatches, deterministic build artifacts
+
+- **Date:** 2026-12-22
+- **Evidence** (Data2; [data.md](data.md)):
+  - **Corpus:** the first verification pass found 15 corrupt Stack parquets out of 1,164, with 21 flipped bits. 17 sit in byte 5 of an 8-byte word and 16 are bit 46, the same lane as the bad DIMM (D020). After re-download, all **1,164 match their published sha256**.
+  - **Reproducibility:** the eval index rebuilt twice to `48374e06…`, identical to pre-fix (its inputs didn't change). `verify_infill` is 688/688 token-exact, including the 8-chunk ring and non-NFC text. The pilot was built twice byte-identically (manifest `96064427…`), and validation passed 1,200/1,200.
+  - **Full scan:**
+    - 99.06M files → 15.73M candidates (81.6 GB) → **14.43M kept (91.7%, 56.8 GB)**.
+    - Decontamination removed 9,020 files for Real-FIM-Eval, 253 for SAFIM and 27 for own-repo.
+    - The integrity check removed 35,315 (0.22%; 21,656 of them C#, about 1.1% of C# candidates).
+    - 2,067 kept files (0.0143%) contain non-NFC text (D024).
+    - Single-file repos hold only 2.2% of kept files, and 84% of kept files are in repos with at least 9 kept files.
+- **Decision:**
+  - **Integrity check:** files whose decoded content fails the git-blob sha1 check are dropped. The mismatches are the same in every build and none is explained by re-encoding the content, so D017's "accept if two reads agree" exception isn't used. The data card reports the bias against C#.
+  - **Deterministic build artifacts:** the manifest has no timestamp, stats and report are written with sorted keys, and validation streams row groups (at full scale the old validator would have needed more than 12 GB).
+  - **Multi-file repos:** they get no preference unless the full build's report still shows a high no-chunk share.
+- **Consequences:** the D021 effects on the pilot: 4.0–4.9% of FIM examples have a full 8-chunk ring (pre-fix with 16 chunks: 0.3%), and 0.6–1.5% had chunks dropped to fit 4,096 tokens. Mean example length is about 950 tokens. The full shard build runs under the 12 GB cap once E04 finishes.

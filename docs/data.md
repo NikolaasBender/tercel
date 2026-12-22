@@ -1,6 +1,6 @@
 # Data card: tercel FIM training data (Phase 1)
 
-**Status (2026-12-20, 23:45 EST):** the pipeline is implemented and tested, and a 10M-token pilot is built and validated. **The full build has not run.** The workstation's RAM was found faulty the same evening (bit flips confirmed by Main's RAM test and by this pipeline; see below), and Main stopped artifact generation on it. Every number on this page comes from the pilot, which is **pre-fix and untrusted** (shard 0 of each language only) and must be regenerated after the fix. Work log: [journal/worklogs/2026-12-20-Data.md](journal/worklogs/2026-12-20-Data.md).
+**Status (2026-12-22, 16:55 EST):** regenerated on the repaired workstation (48 GB, [D023](decisions.md#d023-hardware-cleared-48-gb-without-the-bad-stick-d012-restrictions-lifted)). All 1,164 Stack parquets match their HF LFS sha256 (15 were corrupt from the faulty RAM and were re-downloaded); the eval index was rebuilt twice and matches the pre-fix sha256; the pilot below was built twice, byte-identical; **the full build is running** (see Open issues). Pre-fix pilot numbers are kept in a superseded note. Work logs: [2026-12-22-Data2.md](journal/worklogs/2026-12-22-Data2.md), [2026-12-20-Data.md](journal/worklogs/2026-12-20-Data.md).
 
 ## Sources and licenses
 
@@ -25,13 +25,13 @@ All of The Stack's language subsets are downloaded, not a sample of shards: one 
 
 ## Filters
 
-Removal attribution is "first filter that fired" (the order in the table); the report also stores every filter that fired, for overlaps. Pilot population: 1,005,215 files (shard 0 of each language); candidates (25% of repos): 251,405 files, 1,118.7 MB.
+Removal attribution is "first filter that fired" (the order in the table); the report also stores every filter that fired, for overlaps. Pilot (post-fix, 2026-12-22) population: 1,005,215 files (shard 0 of each language); candidates (25% of repos): 251,405 files, 1,118.7 MB.
 
 | Group | Filter | Pilot: removed from candidates (first fired) | Files any-fired | Notes |
 | --- | --- | --- | --- | --- |
-| Integrity | git blob sha1 ≠ `hexsha` | 479 (0.19%), 2.9 MB | 479 | Partly RAM flips (the count varies between runs: python 4 vs 6, java 12 vs 13) and partly stable dataset mismatches (c 84 in both runs; c-sharp 296; in c-sharp shard 0 overall 1,069 of 101,303 rows mismatch, none explained by a UTF-8 BOM or CRLF, often with `size` ≠ content length, i.e. content re-encoded by The Stack) |
+| Integrity | git blob sha1 ≠ `hexsha` | 478 (0.19%), 2.9 MB | 478 | Stable dataset mismatches, identical in both post-fix builds: c-sharp 296 (1.1% of its candidates), c 84, cpp 31, shell 28, typescript 17, java 12, javascript 4, python 4, go 2, rust 0. Pre-fix there were 479, and the per-language counts varied between runs (python 4 vs 6, java 12 vs 13): those extra rows were RAM flips. In c-sharp shard 0 overall 1,069 of 101,303 rows mismatch, none explained by a UTF-8 BOM or CRLF, often with `size` ≠ content length, i.e. content re-encoded by The Stack |
 | Repo exclusion | `NikolaasBender/*`; own-repo names (any owner); 228 Real-FIM-Eval repos | 2 (Real-FIM-Eval repos) | 2 | population: 88 files in Real-FIM-Eval repos, 0 in Nick's |
-| Quality | avg line length > 100 | 2,325 | 2,331 | StarCoder-style, on The Stack's precomputed stats |
+| Quality | avg line length > 100 | 2,326 | 2,332 | StarCoder-style, on The Stack's precomputed stats |
 | | max line length > 1000 | 562 | 563 | |
 | | alphanumeric fraction < 0.25 | 210 | 215 | |
 | | size > 200 KB | 244 | 247 | |
@@ -55,7 +55,7 @@ Decontamination score histogram over candidates (max containment, either directi
 
 ## FIM transform
 
-([fim.py](../src/tercel/data/fim.py)) Every FIM example is exactly the llama-server prompt for the llama.vscode request a user would send with the cursor at the start of the middle (middle not typed yet), followed by `middle + <|endoftext|>`; see [infill-format.md](infill-format.md). The format is verified token-exact against llama-server (678/678 requests).
+([fim.py](../src/tercel/data/fim.py)) Every FIM example is exactly the llama-server prompt for the llama.vscode request a user would send with the cursor at the start of the middle (middle not typed yet), followed by `middle + <|endoftext|>`; see [infill-format.md](infill-format.md). The format is verified token-exact against llama-server (688/688 requests on the post-fix CPU build, 2026-12-22, including 8-chunk rings and non-NFC text).
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -74,27 +74,47 @@ Decontamination score histogram over candidates (max containment, either directi
 
 `data/shards/<split>/b<bucket>-<k>.{tokens.npy (uint32 [n_seq, 4096]), flags.npy (uint8), index.parquet, sha256.json}` ([pack.py](../src/tercel/data/pack.py)). Flag bits: 1 = LOSS (middle + end token for FIM; every token for L2R), 2 = REAL (not padding: the "all tokens" objective of E09), 4 = DOC_START (reset attention/positions per example). Pad id = `<|endoftext|>` with flags 0. Best-fit packing over 64 open sequences. `manifest.json` lists every shard with its sha256; `Shard(stem, verify=True)` re-checks on load.
 
-## Pilot results (`configs/data-pilot.toml`, 2026-12-20 23:26–23:29 EST, tercel `f099604-dirty`, workstation, **pre-fix, untrusted**)
+## Pilot results (`configs/data-pilot.toml`, 2026-12-22 15:08–15:15 EST, tercel `156318f-dirty`, workstation after the RAM fix)
+
+Shard 0 of each language, 25% of repos, 8 buckets, ring of 8 chunks ([D021](decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)), tokenization without Unicode normalization (D024, see [infill-format.md](infill-format.md)). Built twice (A and B, separate work and output dirs, `runs/data/postfix/pilot_ab.sh`, 8 workers); work log [journal/worklogs/2026-12-22-Data2.md](journal/worklogs/2026-12-22-Data2.md).
 
 | Split | Target | REAL tokens | LOSS tokens | Seqs | Examples (psm / spm / l2r) | Pad | Disk |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| val | 1M | 1,093,029 | 117,553 | 277 | 799 / 45 / 100 | 3.7% | 5.7 MB |
-| teacher | 2M | 2,125,172 | 233,168 | 530 | 1,477 / 72 / 189 | 2.1% | 11 MB |
-| distill | 3M | 3,121,499 | 294,912 | 774 | 2,179 / 100 / 254 | 1.5% | 16 MB |
-| warmup | 4M | 4,102,695 | 1,634,953 | 1,012 | 1,804 / 76 / 1,858 | 1.0% | 21 MB |
+| val | 1M | 1,074,930 | 118,042 | 272 | 980 / 45 / 102 | 3.5% | 5.7 MB |
+| teacher | 2M | 2,079,656 | 271,027 | 518 | 1,865 / 83 / 203 | 2.0% | 11 MB |
+| distill | 3M | 3,075,262 | 385,782 | 762 | 2,757 / 144 / 336 | 1.5% | 16 MB |
+| warmup | 4M | 4,082,526 | 1,879,707 | 1,007 | 2,125 / 111 / 2,111 | 1.0% | 21 MB |
 
-Token mix achieved (distill): python 39.0%, typescript 11.9, cpp 11.9, java 10.0, javascript 7.9, c-sharp 5.2, c 4.2, go 3.2, rust 3.3, shell 3.3 (target 40/12/12/10/8/5/4/3/3/3). Python runs slightly short because each small per-bucket quota overshoots by up to one example; at full scale this is negligible.
+Token mix achieved (distill): python 39.2%, typescript 12.0, cpp 12.0, java 10.0, javascript 7.9, c-sharp 5.2, c 4.4, go 3.1, rust 3.2, shell 3.1 (target 40/12/12/10/8/5/4/3/3/3). Python runs slightly short because each small per-bucket quota overshoots by up to one example.
 
-FIM example statistics (distill split; val, teacher and warmup are within a few percent): length mean 1,232 tokens (p50 626, p90 3,824); middle mean 34 tokens (p50 11, p90 104), 135 characters; prefix mean 278 tokens (p90 = 768, the server budget); suffix mean 141 (p90 254); SPM 4.4%; abstain 7.9%; prompt empty 41.7%; auto-trigger possible (line rest ≤ 8 chars) 67.1%; prefix cut by the server budget 15.7%, suffix cut 37.8%. **Extra context is thin in the pilot:** 54% of FIM examples have no chunk, the mean is 2.8 chunks, and only 0.3% have a full ring. The pilot sees shard 0 only, so most repos are represented by a single file. The full build sees whole repos, but many Stack repos are small (see Open issues).
+FIM example statistics (distill; the other splits are within a few percent): middle mean 36 tokens (p50 12, p90 115), 143 characters; prefix mean 276 tokens (p90 = 768, the server budget); suffix mean 139 (p90 254); SPM 5.0%; abstain 6.9%; prompt empty 41.5%; auto-trigger possible (line rest ≤ 8 chars) 67.0%; prefix cut by the server budget 16.3%, suffix cut 37.2%.
 
-**Validation** (`build validate`, 300 random examples per split): all 32 shard files re-verified by sha256; 1,200/1,200 decoded windows are substrings of the original file; 1,200/1,200 source files pass the git blob sha1 check; every FIM example ends with the end token, and abstain examples have exactly an empty middle. Spot-decoded examples: `data/shards-pilot/spotcheck.md`.
+**Ring and length (D021), FIM examples, val / teacher / distill / warmup:**
 
-**Determinism (A/B):** the same config was built twice into separate directories. 87 of 96 shard files are byte-identical. The 9 that differ (3 shards) trace to scan outputs of python and java shard 0, whose integrity-failure row sets differ between runs (python 4 vs 6, java 12 vs 13 rows): RAM flips, caught by the integrity check. Everything else is deterministic.
+| | val | teacher | distill | warmup | pre-fix distill (16-chunk ring) |
+| --- | --- | --- | --- | --- | --- |
+| no chunks | 54.4% | 53.6% | 54.9% | 50.8% | 54.2% |
+| full ring (8 chunks) | 4.5% | 4.0% | 4.4% | 4.9% | 0.3% (16 chunks) |
+| chunks dropped to fit 4,096 | 0.7% | 0.7% | 0.6% | 1.5% | not measured |
+| chunks mean (p90) | 1.8 (6) | 1.8 (6) | 1.8 (6) | 1.9 (7) | 2.8 (10) |
+| example length mean / p50 / p90 (all examples, tokens) | 954 / 584 / 2,515 | 967 / 574 / 2,497 | 950 / 605 / 2,447 | 939 / 508 / 2,541 | 1,232 / 626 / 3,824 |
+
+Extra context stays thin in the pilot because it sees shard 0 only, so most repos are represented by a single file; the full build sees whole repos. With 8 chunks, oversized rings are rare (0.6–1.5% of FIM examples lose old chunks to fit 4,096 tokens), and examples are about 23% shorter on average than with 16 chunks, so a split of the same token budget holds about 28% more examples (distill 3,237 vs 2,533).
+
+**Validation** (`build validate`, 300 random examples per split): all 32 shard files re-verified by sha256; 1,200/1,200 decoded windows are substrings of the original file; 1,200/1,200 source files pass the git blob sha1 check; every FIM example ends with the end token, and abstain examples have exactly an empty middle. Spot-decoded examples: `data/shards-pilot/spotcheck.md`. (Before the D024 fix, one sampled L2R window failed this check: the file had U+2000 and the HF tokenizer had normalized it to U+2002. That is how the normalization mismatch was found.)
+
+**Determinism (A/B):** every shard file, the manifest, `filter_samples.json`, the bucket stats and all scan outputs are byte-identical between A and B; `report.json` and `validate.json` differ only in their `date`/`seconds` fields. **Manifest sha256 `960644272dfa1ccdbe7e071730bc3abac44e06a319f2479310ff532fff7f54cb`.** (The manifest no longer carries a timestamp, so it is reproducible.)
+
+**Memory** (1 s samples of the process tree, 8 workers): scan 4.7–4.8 GiB PSS in all (largest process 1.17 GiB RSS, including the 0.45 GB eval index shared copy-on-write), build 5.5–5.6 GiB (largest 0.98 GiB), validate 1.1 GiB.
+
+### Pre-fix pilot (superseded)
+
+2026-12-20 23:26–23:29 EST, tercel `f099604-dirty`, on the faulty RAM, ring of 16 chunks, NFC-normalized tokenization: val/teacher/distill/warmup REAL 1,093,029 / 2,125,172 / 3,121,499 / 4,102,695 tokens; distill examples 2,179 psm / 100 spm / 254 l2r; mix within 1 point of the targets; 1,200/1,200 validated windows; A/B 87 of 96 shard files identical, the other 9 traced to RAM flips in the scan (integrity-failure rows python 4 vs 6, java 12 vs 13). Manifest sha256 `8d3fcf4e…` (with a timestamp, so never reproducible). The post-fix pilot differs because of D021 (the ring), D024 (1 example), the manifest timestamp, and one javascript row that failed integrity only because of a flip. Its filter counts are otherwise identical, and the eval index (`48374e06…`) was reproduced exactly.
 
 ## Open issues
 
-- **Rebuild everything after the RAM fix:** eval index, pilot, then the full build (commands in `configs/data.toml`). Compare the index sha256 (`48374e06…`) and the pilot manifest (`8d3fcf4e…`) with fresh runs.
-- **Extra-context coverage.** Measure the repo-size distribution in the full scan. If most FIM examples still get few chunks, prefer multi-file repos for FIM examples (a proposed decision, not implemented).
+- **Full build in progress.** Scan finished 2026-12-22 18:19 (8 workers, uncapped, peak 5.0 GiB PSS): 99,055,823 population files; 15,729,436 candidates (81.6 GB); 14,427,783 kept (91.7%, 56.8 GB); decontamination removed Real-FIM 9,020, SAFIM 253, own-repo 27; integrity 35,315 (0.22%, C# 21,656). Build, report and validate are held until Main's "E04 chain done" (flag file `runs/data/postfix/GO_BUILD`), then run by `runs/data/postfix/full_rest.sh` inside a capped user cgroup, `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0`, with **4 build workers** (the workstation's 48 GB is shared with E01/E04; an OOM kill at 16:51 hit E04). Mix vs D010, the full filter table, no-chunk share, `full_ring` and `chunks_dropped_to_fit` go here when `data/shards/report.json` exists.
+- **Extra-context coverage.** The pilot's thin context (52% of its kept files in single-file repos) came from seeing shard 0 only. In the full scan (2026-12-22, `runs/data/postfix/scan_stats_full.json`), single-file repos hold only 2.2% of kept files, and 84% of kept files sit in repos with ≥ 9 kept files (files per repo p50 3, p90 26, p99 142). Check the no-chunk share in `data/shards/report.json`; prefer multi-file repos only if it stays high.
+- **Non-NFC text (D024)** at full scale: 2,067 of 14,427,783 kept files (0.0143%).
 - **Auto-trigger realism.** 33% of FIM cursors have a line rest longer than 8 characters, so they would only fire on a manual trigger. Consider down-weighting them.
-- **Integrity mismatches that are not RAM flips.** About 1% of C# files (and some C files) never match their `hexsha`, because The Stack re-encoded their content (not a BOM or CRLF effect, as measured). After the RAM fix, keep rows whose content decodes identically on two reads, instead of dropping every sha1 mismatch; otherwise the filter biases against files with non-UTF-8 originals.
-- `.tsx` files are parsed with the tsx grammar since 23:40; the pilot predates this change.
+- **Integrity mismatches that are not RAM flips.** Post-fix, the 478 pilot mismatches are identical in both builds, and C# shard 0 has exactly the pre-fix 1,069 of 101,303 mismatching rows. None is explained by re-encoding the content as cp1252, latin-1, UTF-16, UTF-8 with BOM, cp1251, GBK, Shift-JIS, EUC-KR, cp437 or cp850 (with or without CRLF); 353 of them have `size` equal to the content length, some pure ASCII. So the content is text whose bytes are not the blob `hexsha` names (probably a different version of the file). The filter still drops them (0.19% of candidates, 1.1% of C#). Proposed: keep dropping them, since every parquet is now sha256-verified and the sha1 check is the only per-row proof that the text is the file it claims to be; report the bias.

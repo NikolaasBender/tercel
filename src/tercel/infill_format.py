@@ -356,6 +356,9 @@ class InfillTokenizer:
     Qwen2.5-Coder's HF tokenizer marks the FIM/repo tokens as non-special added tokens, so plain HF
     tokenization would turn a literal "<|fim_prefix|>" in source code into the FIM token; the GGUF
     marks them CONTROL (converter rule `_looks_control`), so they are re-marked special here.
+    The HF tokenizer also NFC-normalizes its input; llama.cpp's BPE tokenizer does not (checked
+    against llama-server `/tokenize` at LLAMA_CPP_SHA: U+2000 stays U+2000, "e" + U+0301 stays two
+    code points), so the normalizer is removed from both copies.
     `parsed()` is parse_special=true (every added token matches).
     """
 
@@ -375,6 +378,8 @@ class InfillTokenizer:
         self._raw.add_special_tokens(control)
         self._raw.encode_special_tokens = True
         self._parsed.encode_special_tokens = False
+        self._raw.normalizer = None
+        self._parsed.normalizer = None
         self.ids = {k: self._parsed.token_to_id(v) for k, v in QWEN_SPECIAL.items()}
         missing = [k for k, v in self.ids.items() if v is None]
         if missing:
