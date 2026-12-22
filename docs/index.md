@@ -31,5 +31,5 @@ Start here.
 - **2026-12-21:**
   - Phase 0 and 1 code is built and tested.
   - The laptop serves a ternary Qwen2 + SubLN student through `/infill` (249.6 MB, 89.5 tok/s decode), which is the serving half of Gate 0.
-  - Laptop latency baselines (E02): 2.8–3.0 s median for the three 0.5B models.
+  - Laptop latency baselines (E02, run 2 with ollama stopped): 2.57 s median for 0.5B Q4\_K\_M, 2.70 s for Q8\_0, 3.02 s for bf16, 4.03 s for 1.5B Q4\_K\_M.
   - **The workstation's RAM is faulty** ([D012](decisions.md#d012-artifact-integrity-checks-after-silent-bit-flips-on-the-workstation)), so SAFIM baselines, parity, the full data build and training all wait for the fix ([after-ram-fix.md](after-ram-fix.md)).

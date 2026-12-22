@@ -15,7 +15,7 @@ Qwen2.5-Coder-0.5B, distilled to weights in {−1, 0, +1} on a single RTX 3090.<
 
 - **Phase 0 and 1 code:** built and tested. It covers the eval harnesses (SAFIM via `/infill`, Real-FIM-Eval, own-repo, abstain, latency replay), the student surgery and direct ternary export, a llama.cpp fork for Qwen2 with SubLN and ternary weights, and the FIM data pipeline.
 - **Gate 0, serving half:** passed on the laptop.
-- **Laptop latency baseline:** 2.8 s median for Q4\_K\_M.
+- **Laptop latency baseline:** 2.57 s median time to suggestion for Q4\_K\_M ([E02](docs/experiments/E02-latency.md)).
 - **Blocked:** a workstation RAM fault is delaying the baselines and training ([D012](docs/decisions.md), [after-ram-fix.md](docs/after-ram-fix.md)).
 
 **Open notebook.** This is a research project, and everything gets recorded for the paper:

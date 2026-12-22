@@ -1,6 +1,6 @@
 # E02: Laptop latency baseline (time to suggestion in llama.vscode)
 
-- **Status:** done for 3 of 4 models; 1.5B Q4\_K\_M must be re-run (server OOM-killed)
+- **Status:** done (run 2 is the reference; run 1 is kept below). Still open: checking the replay against a real capture.
 - **Phase:** 0 ([plan](../plan.md))
 - **Paper:** success criterion "median time to suggestion in llama.vscode: equal or lower" (latency claim)
 
@@ -50,7 +50,28 @@ Fixed 2026-12-20, before any laptop measurement.
 
 ## Results
 
-2026-12-21, laptop, llama.cpp b13559-6a72ead81, GGUFs from `~/tercel/models/SHA256SUMS`. Before the first run: load 1.34, MemAvailable 3,687 MB, swap already full (`ollama serve` resident). The other models' `meta.json` after loading the model show MemAvailable 4,261 / 4,314 / 3,202 MB (Q8\_0 / bf16 / 1.5B), with swap free 0–1 MB in every run. The summary table came from `python3 -m tercel.eval.latency summarize ../runs/latency/*/requests.jsonl` on the laptop (2026-12-21 06:40 UTC, parent agent). The 95% CI comes from a bootstrap over sessions.
+### Run 2 (reference): 2026-12-22 01:44–03:21 UTC, `ollama` stopped
+
+Laptop, same build, GGUFs and sessions as run 1; `sha256sum -c SHA256SUMS` passed before the run. The only change was the laptop state: Nick stopped the `ollama` systemd service. Swap could not be cleared without sudo and started at 3.2 GB used. A `qemu-system-x86` VM (1.6 GB RSS), Firefox and claude-desktop were still resident.
+
+A 10-second sampler wrote `~/tercel/runs/latency/memlog.txt` (MemAvailable, swap used, load average). Its readings per model window are in the last column of the table below.
+
+Load around 4 is the server itself, which uses the default thread count on 4 cores. No OOM kill appears in the laptop's `journalctl -k` for this run. The table came from `summarize` on the laptop, run by the parent at 2026-12-22 03:22 UTC; the 95% CI is a bootstrap over sessions.
+
+| Model | Main requests | Errors | Time to suggestion, median (ms) | median 95% CI | p90 (ms) | warm / cold median (ms) | Shown | Memory during run (MemAvailable min / median MB; swap max MB; load1 median) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.5B Q4\_K\_M | 211 | 0 | **2,570** | 1,789–3,044 | 7,670 | 2,190 / 6,446 | 27 | 3,579 / 5,011; 3,219; 3.60 |
+| 0.5B Q8\_0 | 192 | 0 | **2,697** | 2,365–3,102 | 8,461 | 2,348 / 7,497 | 23 | 3,637 / 5,310; 3,216; 3.65 |
+| 0.5B bf16 | 167 | 0 | **3,017** | 2,744–3,204 | 12,315 | 2,699 / 8,267 | 21 | 3,862 / 5,353; 3,227; 3.99 |
+| 1.5B Q4\_K\_M | 118 | 0 | **4,031** | 3,132–6,822 | 20,744 | 3,504 / 17,059 | 11 | **582** / 2,863; **4,095 (swap full)**; 4.03 |
+
+The 1.5B run finished without errors, but under heavy memory pressure: MemAvailable dropped to 582 MB and swap filled. Its tail (p90 20.7 s) probably includes paging, so treat it as an upper bound on what this laptop can do.
+
+The number of main requests differs between runs and between models (run 1 had 187 for Q4\_K\_M). The replay cancels in-flight requests when a new keystroke arrives, just as the editor does, so a faster server answers more requests.
+
+### Run 1 (superseded): 2026-12-21 04:33–06:12 UTC, `ollama` resident
+
+Laptop, llama.cpp b13559-6a72ead81, GGUFs from `~/tercel/models/SHA256SUMS`. Before the first run: load 1.34, MemAvailable 3,687 MB, swap already full (`ollama serve` resident). The other models' `meta.json` after loading the model show MemAvailable 4,261 / 4,314 / 3,202 MB (Q8\_0 / bf16 / 1.5B), with swap free 0–1 MB in every run. The summary table came from `python3 -m tercel.eval.latency summarize ../runs/latency/*/requests.jsonl` on the laptop (2026-12-21 06:40 UTC, parent agent). The 95% CI comes from a bootstrap over sessions. Run directories were moved to `~/tercel/runs/latency-2026-12-21a/`.
 
 | Model | Main requests | Errors | Time to suggestion, median (ms) | median 95% CI | p90 (ms) | warm / cold median (ms) | Suggestions shown | Run dir (laptop) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -73,10 +94,12 @@ Diagnosis from the Q4\_K\_M server log (details in the [EvalSets worklog](../jou
 
 ## Takeaways
 
-Provisional; they will be revisited once the 1.5B run and the replay validation are done.
+Provisional until the replay is checked against the real capture.
 
-- **At 0.5B, quantization type barely changes latency in the shipped editor configuration.** Q4\_K\_M, Q8\_0 and bf16 medians are 2.8–3.0 s, with overlapping session-bootstrap CIs. Time to suggestion is dominated by prompt processing: n\_cmpl = 3 without prompt sharing, future requests contending for slot 0, and the suffix recomputed on every keystroke. Matrix-multiply speed during generation matters much less. This bears directly on C04: a ternary student can only win on latency if prompt processing is fast, not just generation.
-- **The laptop is memory-starved.** Swap was full in every run, and the 1.5B server was OOM-killed. `meta.json` records the memory state for each run. Re-run all four with the same freed-RAM state before using them as the E12 comparison point.
+- **At 0.5B, quantization type changes latency only modestly in the shipped editor configuration.** Run 2 medians are 2.57 s (Q4\_K\_M), 2.70 s (Q8\_0) and 3.02 s (bf16). Run 1 gave 2.80, 2.95 and 3.00 s. The order Q4\_K\_M < Q8\_0 < bf16 held in both runs, but every pair of session-bootstrap CIs overlaps. Prompt processing dominates time to suggestion: n\_cmpl = 3 without prompt sharing, future requests contending for slot 0, and the suffix recomputed on every keystroke. Matrix-multiply speed during generation matters much less. For C04, the student has to win on prompt processing, not just generation.
+- **Run 2 was faster for Q4\_K\_M** (median 2.80 → 2.57 s, p90 9.7 → 7.7 s). Q8\_0 improved less and bf16 not at all. That fits the laptop's memory state mattering, but the CIs overlap, so two runs can't separate it from run-to-run noise. For E12, run baseline and student back to back in the same recorded state (ollama stopped, same apps resident, `meta.json` plus `memlog.txt`) rather than comparing against these numbers.
+- **1.5B Q4\_K\_M takes 4.0 s median and doesn't fit comfortably** alongside a normal desktop under the shipped preset (`-c 0`, 4 slots × 32k context, unified KV). In run 1 it was OOM-killed; in run 2 it ran with swap full.
+- **The reference for the success criterion:** 0.5B Q4\_K\_M at **2,570 ms median** (run 2).
 
 ## Validating the replay against the real extension (manual, Nick)
 

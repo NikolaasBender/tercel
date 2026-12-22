@@ -5,7 +5,7 @@ Planned from [plan.md](../plan.md) on 2026-12-20. To start one, copy [_template.
 | ID | Phase | Experiment | Decides | Status |
 | --- | --- | --- | --- | --- |
 | [E01](E01-baselines.md) | 0 | Baselines: Qwen2.5-Coder-0.5B at bf16, Q8\_0 and Q4\_K\_M; 1.5B at Q4\_K\_M; SAFIM, Real-FIM-Eval, own-repo, abstain | The bar the student must clear | blocked: workstation RAM faulty (D012). Harnesses, fast subset and verified laptop GGUFs ready |
-| [E02](E02-latency.md) | 0 | Latency baseline on the laptop: median time to suggestion in llama.vscode | Latency criterion | done for the three 0.5B models (2.8–3.0 s median); 1.5B re-run needed (OOM); replay not yet checked against a real capture |
+| [E02](E02-latency.md) | 0 | Latency baseline on the laptop: median time to suggestion in llama.vscode | Latency criterion | done: run 2 is the reference (Q4\_K\_M 2.57 s, Q8\_0 2.70 s, bf16 3.02 s, 1.5B 4.03 s median). The check against a real capture is in progress |
 | [E03](E03-throughput.md) | 0 | 3090 throughput: student + teacher, tokens/s and VRAM | Replaces the budget estimates | done, pre-fix (D012): distill 5,759 tok/s at 14.0 GiB; fine-tune 11,024 tok/s. Re-run plus the 30-min run after the fix |
 | [E04](E04-parity.md) | 0 | Parity: PyTorch fake-quant against GGUF logits, 200 fixed prompts (top-1 ≥ 99%, mean KL < 0.01) | **Gate 0** | serving passed on both machines; parity blocked on the RAM fix and a briefly trained student (D014) |
 | E05 | 2 | Teacher LR sweep, 50M tokens each: 1e-5, 2e-5, 5e-5 | Teacher LR | planned |

@@ -106,7 +106,7 @@ exec 9>~/tercel/laptop.lock && flock 9
     -m ~/tercel/models/<any Qwen2.5-Coder GGUF>.gguf \
     --port 8013 -b 1024 -ub 1024 -c 0 --cache-reuse 256 &
 
-# 2. the proxy on 8012 (llama.vscode's default endpoint); copy it over first:
+# 2. the proxy on 8012 (the port llama.vscode's own docs use; 0.0.82's endpoint setting defaults to empty); copy it over first:
 #    scp src/tercel/data/capture_proxy.py nick@100.100.56.103:~/tercel/
 python3 ~/tercel/capture_proxy.py --listen 8012 --upstream http://127.0.0.1:8013 \
     --out ~/tercel/captures/$(date +%F-%H%M).jsonl
@@ -114,7 +114,7 @@ python3 ~/tercel/capture_proxy.py --listen 8012 --upstream http://127.0.0.1:8013
 
 In VS Code:
 
-1. Check the llama.vscode settings: the completion endpoint is `http://127.0.0.1:8012`, everything else stays at its default (or note what you changed). The laptop has llama.vscode 0.0.82, the version this page was written against (`code --list-extensions --show-versions`, 2026-12-20).
+1. In settings (JSON), set `"llama-vscode.endpoint": "http://127.0.0.1:8012"`. In 0.0.82 this setting defaults to empty (checked in the extension's `package.json` on 2026-12-21), and the extension then refuses to complete. Leave everything else at its default, or note what you changed. If the extension asks you to select an env or model, choose the custom endpoint and don't let it launch its own server. llama.vscode 0.0.82 is the version this page was written against (`code --list-extensions --show-versions`, 2026-12-20). It always POSTs completions to `<endpoint>/infill`, an endpoint only llama-server provides, so Ollama can't stand in for it.
 2. Open a real project folder (any of your repos), open a file, then switch to a second file and back, and save once. This fills the ring buffer with a few chunks, the way normal use does.
 3. Put the cursor (a) at the end of a line in the middle of a function, (b) on a new indented empty line, and (c) mid-line before a `)`. Wait for a suggestion each time. Each produces one `/infill` request with `n_predict` 128, plus `n_predict: 0` ring-buffer prep requests.
 4. Close VS Code, stop the proxy and the server (`kill %1 %2`), release the lock (`exec 9>&-`).
