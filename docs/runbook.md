@@ -42,16 +42,24 @@ scripts/llama.sh --print-bin llama-server                             # absolute
 - CMake flags for every build: `-DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF`
   (+ `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86` for CUDA). No HTTPS in the server, no web UI build.
 
-Rebuild (after a pin change or a fork commit):
+Rebuild (after a pin change or a fork commit), always from an empty build directory, then verify:
 
 ```bash
-scripts/llama.sh [--tree tercel] --build cpu    # host gcc 14.2, ninja
-scripts/llama.sh [--tree tercel] --build cuda   # container gcc 13.2 + nvcc 12.6.3
+rm -rf third_party/<tree>/build-cpu && scripts/llama.sh [--tree tercel] --build cpu    # host gcc 14.2, ninja
+rm -rf third_party/<tree>/build-cuda && scripts/llama.sh [--tree tercel] --build cuda  # container gcc 13.2 + nvcc 12.6.3
+scripts/llama.sh [--tree tercel] --verify cpu|cuda   # two O_DIRECT sha256 passes over build-<b>/bin must agree
+(cd third_party/<tree>/build-<b>/bin && sha256sum -c ../SHA256SUMS)   # later re-check of a verified build
 ```
 
-`LLAMA_BUILD_JOBS` (default 16) sets the parallelism. On 2026-12-20, with the machine loaded by other
-jobs (load average ~40), host gcc 14.2 crashed with random internal compiler errors (segfaults in
-different files on each attempt); rerunning resumes where ninja stopped.
+`--verify` writes `build-<b>/SHA256SUMS` only if both passes agree (the D012 acceptance rule for binaries).
+`LLAMA_BUILD_JOBS` (default 16) sets the parallelism; use 8 while timing-sensitive jobs run.
+
+Don't edit `scripts/llama.sh` while a `--build` is running: bash reads the script as it executes, and an
+edit makes the running wrapper fail after the build (`unexpected EOF`) even though ninja finished.
+
+On 2026-12-20, host gcc 14.2 crashed with random internal compiler errors (segfaults in a different file on
+each attempt), most likely from the faulty RAM (D012/D022): the clean post-fix builds of 2026-12-22, at -j8
+while other agents' jobs kept the machine busy, had no compiler crash.
 
 ## Laptop (XPS 13 9310, i7-1185G7)
 
@@ -79,8 +87,19 @@ cd ~/tercel/third_party/llama.cpp && flock ~/tercel/laptop.lock sh -c \
 
 ## Verification log
 
+Rows dated 2026-12-20 are from the faulty-RAM workstation (pre-fix, [D012](decisions.md#d012-artifact-integrity-checks-after-silent-bit-flips-on-the-workstation));
+those build directories were deleted on 2026-12-22 and rebuilt from clean (details in
+[the Inference2 work log](journal/worklogs/2026-12-22-Inference2.md)).
+
 | Date | Check | Result |
 | --- | --- | --- |
+| 2026-12-22 | sources: `git fsck --full`, every tracked file re-hashed against the index, `git am patches/llama.cpp/*` on `6a72ead81` | clean; 0 mismatches; tree `8352ccb0…` = fork HEAD tree |
+| 2026-12-22 | toolchain: host `dpkg -V` (gcc/g++ 14.2.0, binutils, libc, cmake 3.31.6, ninja 1.12.1); CUDA base image `dpkg -V` (222 packages); builder image rebuilt `--no-cache` | clean (image: only path-excluded man/doc files missing); builder `sha256:a5a1a925…` |
+| 2026-12-22 | upstream `build-cpu`, `--verify cpu` | OK, 61 files, SHA256SUMS `beab82a6…3430`; `1.2.0-dev (build 13559, commit 6a72ead81) built with GNU 14.2.0` |
+| 2026-12-22 | fork `build-cpu`, `--verify cpu` | OK, 62 files, SHA256SUMS `982aed0d…22f1`; `1.2.0-dev (build 13563, commit 5a3f8e012) built with GNU 14.2.0` |
+| 2026-12-22 | upstream `build-cuda` (nvcc 12.6.85, gcc 13.2.0, cmake 3.28.3, sm_86), `--verify cuda` | OK, 62 files, SHA256SUMS `2d74030d…7e09` |
+| 2026-12-22 | fork `build-cuda` (same toolchain, includes the in-graph activation quantizer), `--verify cuda` | OK, 63 files, SHA256SUMS `f3723bb8…5d78` |
+| 2026-12-22 | upstream build-cpu `llama-completion -p 'def add(a, b):\n    return' -n 8 --temp 0` on the four baseline GGUFs | all `" a + b\n\ndef subtract(a,"` |
 | 2026-12-20 | `scripts/llama.sh llama-server --list-devices` | `CUDA0: NVIDIA GeForce RTX 3090 (24131 MiB)` |
 | 2026-12-20 | `llama-bench -ngl 99 -p 512 -n 64`, stock Qwen2.5-Coder-0.5B F32, upstream CUDA | pp512 9873 ± 3721 t/s, tg64 292.6 ± 6.4 t/s (machine shared with other jobs) |
 | 2026-12-20 | `/infill` on the same model, upstream CUDA, `{"input_prefix":"def add(a, b):\n    return ","input_suffix":"\n","n_predict":8,"temperature":0}` | `"a + b\n"` |

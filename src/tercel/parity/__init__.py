@@ -47,13 +47,21 @@ class LlamaLogits:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=self._log, stderr=self._log, text=True)
 
     def __call__(self, token_ids: Sequence[int]) -> np.ndarray:
+        self.send(token_ids)
+        return self.recv(len(token_ids))
+
+    def send(self, token_ids: Sequence[int]) -> None:
+        """Queue one prompt; the tool starts evaluating it at once (use with :meth:`recv` to overlap work)."""
         assert self.proc.stdin is not None
         self.proc.stdin.write(" ".join(map(str, token_ids)) + "\n")
         self.proc.stdin.flush()
+
+    def recv(self, n_expected: int) -> np.ndarray:
+        """Logits of the oldest queued prompt, float32 [n_tokens, n_vocab]."""
         header = self._read(8)
         n_tokens, n_vocab = np.frombuffer(header, dtype=np.int32)
-        if n_tokens != len(token_ids):
-            raise RuntimeError(f"llama-logits-dump returned {n_tokens} rows for {len(token_ids)} tokens")
+        if n_tokens != n_expected:
+            raise RuntimeError(f"llama-logits-dump returned {n_tokens} rows for {n_expected} tokens")
         buf = np.empty((n_tokens, n_vocab), dtype=np.float32)
         self._read_into(memoryview(buf).cast("B"))
         return buf
@@ -97,23 +105,35 @@ def position_metrics(ref: torch.Tensor, test: torch.Tensor, chunk: int = 256) ->
     ``agree`` = argmax equality, ``margin`` = reference top-1 minus top-2 logit, ``ref_entropy`` in nats,
     ``test_in_ref_top2`` = test argmax is one of the reference's two best tokens.
     """
-    if ref.shape != test.shape:
-        raise ValueError(f"shape mismatch {tuple(ref.shape)} vs {tuple(test.shape)}")
-    out: dict[str, list[torch.Tensor]] = {k: [] for k in ("kl", "agree", "margin", "ref_entropy", "test_in_ref_top2")}
+    return position_metrics_multi(ref, [test], chunk)[0]
+
+
+@torch.no_grad()
+def position_metrics_multi(ref: torch.Tensor, tests: Sequence[torch.Tensor], chunk: int = 256) -> list[dict[str, torch.Tensor]]:
+    """:func:`position_metrics` of one reference against several test matrices; the reference's softmax, entropy
+    and top-2 are computed once per chunk. Every number equals the one-test call bit for bit (same ops, same order)."""
+    for test in tests:
+        if ref.shape != test.shape:
+            raise ValueError(f"shape mismatch {tuple(ref.shape)} vs {tuple(test.shape)}")
+    keys = ("kl", "agree", "margin", "ref_entropy", "test_in_ref_top2")
+    outs: list[dict[str, list[torch.Tensor]]] = [{k: [] for k in keys} for _ in tests]
     for s in range(0, ref.shape[0], chunk):
         r = ref[s : s + chunk].double()
-        t = test[s : s + chunk].double()
         lr = torch.log_softmax(r, dim=-1)
-        lt = torch.log_softmax(t, dim=-1)
         pr = lr.exp()
-        out["kl"].append((pr * (lr - lt)).sum(-1).clamp_min(0.0))
-        out["ref_entropy"].append(-(pr * lr).sum(-1))
+        ref_entropy = -(pr * lr).sum(-1)
         top2 = r.topk(2, dim=-1)
-        ta = t.argmax(-1)
-        out["agree"].append(top2.indices[:, 0] == ta)
-        out["margin"].append(top2.values[:, 0] - top2.values[:, 1])
-        out["test_in_ref_top2"].append((top2.indices == ta[:, None]).any(-1))
-    return {k: torch.cat(v).cpu() for k, v in out.items()}
+        margin = top2.values[:, 0] - top2.values[:, 1]
+        for test, out in zip(tests, outs):
+            t = test[s : s + chunk].double()
+            lt = torch.log_softmax(t, dim=-1)
+            out["kl"].append((pr * (lr - lt)).sum(-1).clamp_min(0.0))
+            out["ref_entropy"].append(ref_entropy)
+            ta = t.argmax(-1)
+            out["agree"].append(top2.indices[:, 0] == ta)
+            out["margin"].append(margin)
+            out["test_in_ref_top2"].append((top2.indices == ta[:, None]).any(-1))
+    return [{k: torch.cat(v).cpu() for k, v in out.items()} for out in outs]
 
 
 def summarize(kl: np.ndarray, agree: np.ndarray, margin: np.ndarray, in_top2: np.ndarray, ref_entropy: np.ndarray,
@@ -143,4 +163,4 @@ def summarize(kl: np.ndarray, agree: np.ndarray, margin: np.ndarray, in_top2: np
     return s
 
 
-__all__ = ["LlamaLogits", "TIE_MARGINS", "position_metrics", "summarize"]
+__all__ = ["LlamaLogits", "TIE_MARGINS", "position_metrics", "position_metrics_multi", "summarize"]

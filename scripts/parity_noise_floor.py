@@ -36,13 +36,16 @@ def main() -> None:
     ap.add_argument("--config", type=Path, default=ROOT / "configs/parity_e04.json")
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--threads", type=int, default=16)
+    ap.add_argument("--export", help="ternary-v1 export dir, relative to the repo root (default: the config's export)")
+    ap.add_argument("--tag", default="", help="run-dir tag: runs/parity/noise-floor-<tag>-fp32-vs-fp64-limitN")
     args = ap.parse_args()
     cfg = json.loads(args.config.read_text())
     torch.set_num_threads(args.threads)
     prompts = [json.loads(l) for l in (ROOT / cfg["prompts"]).read_text().splitlines()][: args.limit]
 
-    m32 = load_ternary_v1(ROOT / cfg["export"], device="cpu", dtype=torch.float32)
-    m64 = load_ternary_v1(ROOT / cfg["export"], device="cpu", dtype=torch.float64)
+    export = ROOT / (args.export or cfg["export"])
+    m32 = load_ternary_v1(export, device="cpu", dtype=torch.float32)
+    m64 = load_ternary_v1(export, device="cpu", dtype=torch.float64)
     for mod in m64.modules():  # FrozenBitLinear builds W in fp32; make the fp64 model fp64 throughout
         if isinstance(mod, bl.FrozenBitLinear):
             mod.dequantized_weight = (lambda m=mod: m.weight_codes.double() * m.weight_scale.double())
@@ -65,7 +68,9 @@ def main() -> None:
         arr = {k: np.concatenate(v) for k, v in per.items()}
         out[mode] = summarize(arr["kl"], arr["agree"], arr["margin"], arr["test_in_ref_top2"], arr["ref_entropy"])
         print(mode, json.dumps({k: out[mode][k] for k in ("n_positions", "top1_agreement", "mean_kl", "max_kl")}), flush=True)
-    run_dir = ROOT / "runs/parity" / f"noise-floor-fp32-vs-fp64-limit{args.limit}"
+    out["export"] = str(export)
+    out["n_prompts"] = len(prompts)
+    run_dir = ROOT / "runs/parity" / f"noise-floor{'-' + args.tag if args.tag else ''}-fp32-vs-fp64-limit{args.limit}"
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "summary.json").write_text(json.dumps(out, indent=2) + "\n")
 

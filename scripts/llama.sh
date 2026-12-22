@@ -7,6 +7,9 @@
 #       run convert_hf_to_gguf.py of that tree with the tercel uv env
 #   scripts/llama.sh [--tree ...] --build cuda|cpu
 #       configure + build that tree (cuda: inside nvidia/cuda devel container)
+#   scripts/llama.sh [--tree ...] --verify cuda|cpu
+#       hash every file in build-<b>/bin twice with O_DIRECT (bypassing the page cache); write
+#       build-<b>/SHA256SUMS only if both passes agree (D012 build acceptance)
 #   scripts/llama.sh [--tree ...] --print-bin <tool>
 #       print the absolute path of a tool (for Python launchers)
 #
@@ -29,7 +32,7 @@ while [[ $# -gt 0 ]]; do
         *) break ;;
     esac
 done
-[[ $# -gt 0 ]] || { sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 2; }
+[[ $# -gt 0 ]] || { sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 2; }
 
 case "$tree" in
     upstream) src="$ROOT/$LLAMA_UPSTREAM_DIR" ;;
@@ -67,9 +70,33 @@ EOF
     fi
 }
 
+# sha256 of every regular file in build-<b>/bin, read with O_DIRECT so the page cache is bypassed
+hash_bins() {
+    local d="$src/build-$1/bin" f
+    find "$d" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | while read -r f; do
+        echo "$(dd if="$d/$f" iflag=direct bs=4M status=none | sha256sum | cut -d' ' -f1)  $f"
+    done
+}
+
+verify() {
+    local b="$1" out="$src/build-$1/SHA256SUMS" p1 p2
+    [[ -d "$src/build-$b/bin" ]] || { echo "no $src/build-$b/bin" >&2; exit 1; }
+    p1="$(hash_bins "$b")"
+    p2="$(hash_bins "$b")"
+    if [[ "$p1" != "$p2" ]]; then
+        diff <(echo "$p1") <(echo "$p2") >&2
+        echo "REJECT $src/build-$b: the two O_DIRECT hash passes differ" >&2
+        exit 1
+    fi
+    echo "$p1" > "$out"
+    echo "OK $src/build-$b: $(wc -l < "$out") files, two O_DIRECT passes agree; SHA256SUMS sha256 $(sha256sum "$out" | cut -d' ' -f1)"
+}
+
 case "$1" in
     --build)
         build "${2:?--build cuda|cpu}" ;;
+    --verify)
+        verify "${2:?--verify cuda|cpu}" ;;
     --print-bin)
         echo "$bindir/${2:?tool}" ;;
     convert)

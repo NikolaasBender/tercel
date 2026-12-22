@@ -40,17 +40,29 @@ def git(tree: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(tree), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def direct_sha256(path: Path) -> str:
+    """sha256 of the bytes on disk, read with O_DIRECT (bypasses the page cache, D012)."""
+    out = subprocess.run(f"dd if='{path}' iflag=direct bs=4M status=none | sha256sum", shell=True, check=True,
+                         capture_output=True, text=True).stdout
+    return out.split()[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", type=Path, default=ROOT / "configs/parity_e04.json")
     ap.add_argument("--gguf", type=Path, required=True, help="stock Qwen2.5-Coder-0.5B GGUF (any type)")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--threads", type=int, default=None, help="override the config's llama threads (recorded)")
     args = ap.parse_args()
     cfg = json.loads(args.config.read_text())
-    lc = cfg["llama"]
+    lc = {**cfg["llama"], **({"threads": args.threads} if args.threads else {})}
     prompts = [json.loads(l) for l in (ROOT / cfg["prompts"]).read_text().splitlines()]
     if args.limit:
         prompts = prompts[: args.limit]
+    gguf_sha = direct_sha256(args.gguf)
+    sha_file = args.gguf.with_name(args.gguf.name + ".sha256")
+    if sha_file.exists() and sha_file.read_text().split()[0] != gguf_sha:
+        raise RuntimeError(f"{args.gguf}: on-disk sha256 {gguf_sha} != recorded {sha_file.read_text().split()[0]}")
     build_upstream_dump()
     run_dir = ROOT / "runs/parity" / ("regression" + (f"-limit{args.limit}" if args.limit else ""))
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +90,8 @@ def main() -> None:
         "pass": n_equal_pos == n_pos,
         "upstream_commit": git(UPSTREAM, "rev-parse", "HEAD"), "fork_commit": git(FORK, "rev-parse", "HEAD"),
         "fork_tree": git(FORK, "rev-parse", "HEAD^{tree}"), "llama": lc, "wall_s": round(time.time() - t0, 1),
+        "gguf_sha256": gguf_sha, "gguf_sha256_on_disk_after_run": direct_sha256(args.gguf),
+        "upstream_dump_sha256": direct_sha256(UPSTREAM_DUMP),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
