@@ -32,11 +32,15 @@ the editor would display (after llama.vscode's post-processing) contains a
 non-whitespace character. The complementary **suppression rate** on normal
 items is reported by the own-repo FIM set (``tercel.eval.ownrepo``).
 
+``--ring-chunks N`` builds or runs an E15 variant of the own part
+(``abstain-v2-ring<N>.jsonl``): same seed, same ids and cursors, only the
+chunks differ. The public part has no chunks and is shared.
+
 CLI::
 
-    uv run python -m tercel.eval.abstain build
+    uv run python -m tercel.eval.abstain build [--ring-chunks N]
     uv run python -m tercel.eval.abstain fast
-    uv run python -m tercel.eval.abstain run --model data/gguf/X.gguf --name X [--subset full|fast]
+    uv run python -m tercel.eval.abstain run --model data/gguf/X.gguf --name X [--subset full|fast] [--ring-chunks N]
 """
 
 from __future__ import annotations
@@ -55,7 +59,8 @@ from pathlib import Path
 from typing import Any
 
 from tercel.eval.ownrepo import SrcFile, parser_for, ring_chunks, scan_repos, walk
-from tercel.eval.ownrepo_common import REPO_ROOT, load_cfg, rate, read_jsonl, run_editor_items, write_jsonl
+from tercel.eval.ownrepo_common import (REPO_ROOT, load_cfg, rate, read_jsonl, ring_variant, run_editor_items,
+                                        write_jsonl)
 
 CLOSE_RE = re.compile(r"^[)\]}>]+[;:,]?\s*$")
 NOT_BEFORE = set("([{<,=+-*/%&|^!~?:.\\ \t")
@@ -150,7 +155,7 @@ def pick(cands: list[tuple[int, str]], k: int, rng: random.Random) -> list[tuple
     return out
 
 
-def build_own(cfg: dict[str, Any], rng: random.Random) -> list[dict[str, Any]]:
+def build_own(cfg: dict[str, Any], rng: random.Random, ring: int) -> list[dict[str, Any]]:
     ocfg = load_cfg()["ownrepo"]
     log: list[str] = []
     files = scan_repos(ocfg, log)
@@ -193,7 +198,7 @@ def build_own(cfg: dict[str, Any], rng: random.Random) -> list[dict[str, Any]]:
     for it in items:
         f = files_by_key[f"{it['repo']}/{it['path']}"]
         it["chunks"] = ring_chunks(f, it["cursor_line"], by_repo[f.repo], random.Random(f"{cfg['seed']}/{it['id']}"),
-                                   ocfg["ring_chunks"])
+                                   ring)
     return items
 
 
@@ -251,16 +256,27 @@ def load_public(path: Path) -> list[dict[str, Any]]:
 
 def cmd_build(args: argparse.Namespace) -> None:
     cfg = load_cfg()["abstain"]
+    default_ring = load_cfg()["ownrepo"]["ring_chunks"]
+    ring = args.ring_chunks or default_ring
+    items_file = ring_variant(cfg["items_file"], ring, default_ring)
     rng = random.Random(cfg["seed"])
-    own = build_own(cfg, rng)
-    write_jsonl(REPO_ROOT / cfg["items_file"], own)
+    own = build_own(cfg, rng, ring)
+    write_jsonl(REPO_ROOT / items_file, own)
     pub = build_public(cfg, rng)
     rcfg = load_cfg()["realfim"]
-    (REPO_ROOT / cfg["public_items_file"]).write_text(json.dumps({
-        "note": "Public abstain items: cursor positions (character offsets) in Real-FIM-Eval add-split post-commit "
-                "files (prompt + canonical_solution + suffix, CRLF -> LF). Text is rebuilt from the dataset by "
-                "tercel.eval.abstain.load_public. Built by `python -m tercel.eval.abstain build`.",
-        "dataset": "gonglinyuan/real_fim_eval", "revision": rcfg["revision"], "items": pub}, indent=1) + "\n")
+    pub_path = REPO_ROOT / cfg["public_items_file"]
+    if ring != default_ring:  # variants share the canonical build's public part; check it is reproduced
+        same = json.loads(pub_path.read_text())["items"] == pub
+        print(f"public items identical to {cfg['public_items_file']}: {same}")
+        if not same:
+            raise SystemExit("public abstain items differ from the canonical build")
+    else:
+        pub_path.write_text(json.dumps({
+            "note": "Public abstain items: cursor positions (character offsets) in Real-FIM-Eval add-split "
+                    "post-commit files (prompt + canonical_solution + suffix, CRLF -> LF). Text is rebuilt from the "
+                    "dataset by tercel.eval.abstain.load_public. Built by `python -m tercel.eval.abstain build`.",
+            "dataset": "gonglinyuan/real_fim_eval", "revision": rcfg["revision"], "items": pub}, indent=1) + "\n")
+    print("items file:", items_file, "ring_chunks:", ring)
     for name, items in (("own", own), ("public", pub)):
         print(name, len(items), dict(Counter(it["kind"] for it in items)), dict(Counter(it["lang"] for it in items)),
               "stable:", dict(Counter(str(it.get("stable")) for it in items)))
@@ -296,16 +312,19 @@ def summarize(rows: list[dict[str, Any]], items: dict[str, dict[str, Any]]) -> d
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    cfg = load_cfg()["abstain"]
-    items = read_jsonl(REPO_ROOT / cfg["items_file"]) + load_public(REPO_ROOT / cfg["public_items_file"])
+    cfg = load_cfg()
+    acfg = cfg["abstain"]
+    items_file = ring_variant(acfg["items_file"], args.ring_chunks, cfg["ownrepo"]["ring_chunks"])
+    items = read_jsonl(REPO_ROOT / items_file) + load_public(REPO_ROOT / acfg["public_items_file"])
     if args.subset == "fast":
         keep = set(json.loads((REPO_ROOT / "configs" / "eval_sets_fast.json").read_text())["abstain"])
         items = [it for it in items if it["id"] in keep]
     if args.limit:
         items = items[: args.limit]
-    out_dir = REPO_ROOT / "runs" / "abstain" / f"{args.name}-{args.subset}"
+    variant = "" if items_file == acfg["items_file"] else f"-ring{args.ring_chunks}"
+    out_dir = REPO_ROOT / "runs" / "abstain" / f"{args.name}{variant}-{args.subset}"
     res = run_editor_items(args.model, items, args.modes, out_dir, parallel=args.parallel,
-                           extra={"set": Path(cfg["items_file"]).stem, "subset": args.subset})
+                           extra={"set": Path(items_file).stem, "subset": args.subset})
     by_id = {it["id"]: it for it in items}
     summary = {m: summarize(rows, by_id) for m, rows in res.items()}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
@@ -316,15 +335,17 @@ def cmd_run(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="tercel.eval.abstain")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("build")
+    b = sub.add_parser("build")
+    b.add_argument("--ring-chunks", type=int, default=0, help="E15 variant ring size (default: config)")
     sub.add_parser("fast")
     p = sub.add_parser("run")
     p.add_argument("--model", required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--subset", default="full", choices=["full", "fast"])
     p.add_argument("--modes", nargs="+", default=["editor", "argmax"])
-    p.add_argument("--parallel", type=int, default=8)
+    p.add_argument("--parallel", type=int, default=0, help="server slots and requests in flight (default: config)")
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--ring-chunks", type=int, default=0, help="run the E15 variant built with this ring size")
     args = ap.parse_args(argv)
     {"build": cmd_build, "fast": cmd_fast, "run": cmd_run}[args.cmd](args)
 

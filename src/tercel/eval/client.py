@@ -50,6 +50,19 @@ GREEDY: dict[str, Any] = {"temperature": 0.0, "top_k": 1, "seed": 0}
 GPU_LOCK = "/tmp/tercel-gpu.lock"
 
 
+def acquire_gpu_lock() -> int:
+    """Block until ``$TERCEL_GPU_LOCK`` (default ``/tmp/tercel-gpu.lock``) is ours; return the fd holding it.
+    Closing the fd (and every inherited copy) releases the lock."""
+    path = os.environ.get("TERCEL_GPU_LOCK", GPU_LOCK)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"[LlamaServer] waiting for GPU lock {path} ...", file=sys.stderr, flush=True)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
 def _cpu_backend(server_cmd: Sequence[str]) -> bool:
     """True if the command runs scripts/llama.sh's CPU build (``--backend cpu``)."""
     return any(a == "--backend" and b == "cpu" for a, b in zip(server_cmd, server_cmd[1:]))
@@ -171,7 +184,9 @@ class LlamaServer:
     ``/tmp/tercel-gpu.lock`` (``$TERCEL_GPU_LOCK``) with ``flock`` for its whole lifetime. ``start()``
     blocks until the lock is free; the lock fd is inherited by the server process, so the lock is
     released only when both this object and the server are gone. ``gpu_lock=None`` (default) locks
-    unless ``ngl == 0`` or the command selects the CPU build (``--backend cpu``).
+    unless ``ngl == 0`` or the command selects the CPU build (``--backend cpu``). To run several
+    servers under one lock, take it once with :func:`acquire_gpu_lock` and pass the fd as ``lock_fd``:
+    each server inherits it and none locks again (a second flock from this process would deadlock).
     """
 
     def __init__(
@@ -189,6 +204,7 @@ class LlamaServer:
         startup_timeout: float = 300.0,
         request_timeout: float = 600.0,
         gpu_lock: bool | None = None,
+        lock_fd: int | None = None,
     ):
         self.model = str(model)
         self.server_cmd = list(server_cmd) if server_cmd is not None else default_server_cmd()
@@ -205,9 +221,10 @@ class LlamaServer:
         self._log = None
         self.client: LlamaClient | None = None
         if gpu_lock is None:
-            gpu_lock = ngl != 0 and not _cpu_backend(self.server_cmd)
+            gpu_lock = ngl != 0 and not _cpu_backend(self.server_cmd) and lock_fd is None
         self.gpu_lock = gpu_lock
         self._lock_fd: int | None = None
+        self._inherit_fd = lock_fd
 
     @property
     def url(self) -> str:
@@ -220,14 +237,7 @@ class LlamaServer:
         return cmd + self.extra_args
 
     def _acquire_gpu_lock(self) -> None:
-        path = os.environ.get("TERCEL_GPU_LOCK", GPU_LOCK)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"[LlamaServer] waiting for GPU lock {path} ...", file=sys.stderr, flush=True)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        self._lock_fd = fd
+        self._lock_fd = acquire_gpu_lock()
 
     def _release_gpu_lock(self) -> None:
         if self._lock_fd is not None:
@@ -246,7 +256,7 @@ class LlamaServer:
         env = {**os.environ, **self.env} if self.env else None
         # Own process group so stop() also reaches children spawned by wrapper scripts.
         # The server inherits the lock fd, so the GPU lock lives as long as the server does.
-        pass_fds = (self._lock_fd,) if self._lock_fd is not None else ()
+        pass_fds = tuple(fd for fd in (self._lock_fd, self._inherit_fd) if fd is not None)
         self.proc = subprocess.Popen(self.command(), stdout=out, stderr=subprocess.STDOUT, env=env,
                                      start_new_session=True, pass_fds=pass_fds)
         self.client = LlamaClient(self.url, timeout=self.request_timeout)

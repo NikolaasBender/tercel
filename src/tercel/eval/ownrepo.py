@@ -25,15 +25,18 @@ post-processing and the server's ``n_indent`` stop applied to the ground truth
 leave it intact), at most ``middle_max_lines`` lines, ``middle_max_chars``
 characters and ``middle_max_tokens`` Qwen2.5-Coder tokens.
 
-Extra context mimics a steady-state llama.vscode ring buffer: 16 chunks of up
-to 32 lines, 14 from other qualifying files of the same repo (random slices,
-as ``pickChunk`` takes them) and 2 from the same file outside the
-prefix/suffix windows (as ``addFimContextChunks`` takes them).
+Extra context mimics a steady-state llama.vscode ring buffer of ``ring_chunks``
+chunks (8 in the tercel preset, D021) of up to 32 lines: all but 2 from other
+qualifying files of the same repo (random slices, as ``pickChunk`` takes them)
+and up to 2 from the same file outside the prefix/suffix windows (as
+``addFimContextChunks`` takes them). ``--ring-chunks N`` builds or runs an E15
+variant (``<items>-ring<N>.jsonl``): same seed, so the same ids and cursors;
+only the chunks differ.
 
 CLI::
 
-    uv run python -m tercel.eval.ownrepo build
-    uv run python -m tercel.eval.ownrepo run --model data/gguf/X.gguf --name X [--subset full|fast]
+    uv run python -m tercel.eval.ownrepo build [--ring-chunks N]
+    uv run python -m tercel.eval.ownrepo run --model data/gguf/X.gguf --name X [--subset full|fast] [--ring-chunks N]
 """
 
 from __future__ import annotations
@@ -50,8 +53,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from tercel.eval.ownrepo_common import (REPO_ROOT, load_cfg, normalize, rate, read_jsonl, run_editor_items,
-                                        target_display, write_jsonl)
+from tercel.eval.ownrepo_common import (REPO_ROOT, load_cfg, normalize, rate, read_jsonl, ring_variant,
+                                        run_editor_items, target_display, write_jsonl)
 
 EXT_LANG = {".py": "python", ".ts": "typescript", ".tsx": "tsx", ".js": "javascript", ".jsx": "javascript",
             ".mjs": "javascript", ".sh": "bash"}
@@ -293,6 +296,8 @@ def cmd_build(args: argparse.Namespace) -> None:
     from tercel.infill_format import InfillTokenizer
 
     cfg = load_cfg()["ownrepo"]
+    ring = args.ring_chunks or cfg["ring_chunks"]
+    items_file = ring_variant(cfg["items_file"], ring, cfg["ring_chunks"])
     rng = random.Random(cfg["seed"])
     # llama.cpp-exact token counts (C4); revision pinned to the snapshot the baseline GGUFs are built from
     tok = InfillTokenizer.from_pretrained("Qwen/Qwen2.5-Coder-0.5B", revision="8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301")
@@ -383,14 +388,15 @@ def cmd_build(args: argparse.Namespace) -> None:
     for it in items:
         f = files_by_key[f"{it['repo']}/{it['path']}"]
         crng = random.Random(f"{cfg['seed']}/{it['id']}")
-        it["chunks"] = ring_chunks(f, it["cursor_line"], by_repo[f.repo], crng, cfg["ring_chunks"])
+        it["chunks"] = ring_chunks(f, it["cursor_line"], by_repo[f.repo], crng, ring)
     items.sort(key=lambda it: it["id"])
-    write_jsonl(REPO_ROOT / cfg["items_file"], items)
+    write_jsonl(REPO_ROOT / items_file, items)
     stats = {"n_items": len(items), "by_kind": Counter(it["kind"] for it in items),
              "by_repo": Counter(it["repo"] for it in items), "by_lang": Counter(it["lang"] for it in items),
              "rejected_candidates": rejected, "n_files_used": len({(it['repo'], it['path']) for it in items}),
-             "n_files_qualifying": len(files)}
-    (REPO_ROOT / cfg["out_dir"] / "build-stats.json").write_text(json.dumps(stats, indent=1) + "\n")
+             "n_files_qualifying": len(files), "items_file": items_file, "ring_chunks": ring}
+    stats_name = "build-stats.json" if ring == cfg["ring_chunks"] else f"build-stats-ring{ring}.json"
+    (REPO_ROOT / cfg["out_dir"] / stats_name).write_text(json.dumps(stats, indent=1) + "\n")
     print(json.dumps(stats, indent=1))
 
 
@@ -410,7 +416,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def cmd_run(args: argparse.Namespace) -> None:
     cfg = load_cfg()
-    items = read_jsonl(REPO_ROOT / cfg["ownrepo"]["items_file"])
+    ocfg = cfg["ownrepo"]
+    items_file = ring_variant(ocfg["items_file"], args.ring_chunks, ocfg["ring_chunks"])
+    items = read_jsonl(REPO_ROOT / items_file)
     if args.subset == "fast":
         fast = json.loads((REPO_ROOT / "configs" / "eval_sets_fast.json").read_text())["ownrepo"]
         if fast != "all":
@@ -418,9 +426,10 @@ def cmd_run(args: argparse.Namespace) -> None:
             items = [it for it in items if it["id"] in keep]
     if args.limit:
         items = items[: args.limit]
-    out_dir = REPO_ROOT / "runs" / "ownrepo" / f"{args.name}-{args.subset}"
+    variant = "" if items_file == ocfg["items_file"] else f"-ring{args.ring_chunks}"
+    out_dir = REPO_ROOT / "runs" / "ownrepo" / f"{args.name}{variant}-{args.subset}"
     res = run_editor_items(args.model, items, args.modes, out_dir, parallel=args.parallel,
-                           extra={"set": Path(cfg["ownrepo"]["items_file"]).stem, "subset": args.subset})
+                           extra={"set": Path(items_file).stem, "subset": args.subset})
     summary = {m: summarize(rows) for m, rows in res.items()}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps({m: s["all"] for m, s in summary.items()}, indent=1))
@@ -429,14 +438,16 @@ def cmd_run(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="tercel.eval.ownrepo")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("build")
+    b = sub.add_parser("build")
+    b.add_argument("--ring-chunks", type=int, default=0, help="E15 variant ring size (default: config)")
     p = sub.add_parser("run")
     p.add_argument("--model", required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--subset", default="full", choices=["full", "fast"])
     p.add_argument("--modes", nargs="+", default=["editor", "argmax"])
-    p.add_argument("--parallel", type=int, default=8)
+    p.add_argument("--parallel", type=int, default=0, help="server slots and requests in flight (default: config)")
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--ring-chunks", type=int, default=0, help="run the E15 variant built with this ring size")
     args = ap.parse_args(argv)
     {"build": cmd_build, "run": cmd_run}[args.cmd](args)
 

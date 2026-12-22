@@ -243,12 +243,13 @@ def cmd_run(args: argparse.Namespace) -> None:
         items = items[: args.limit]
     out_dir = REPO_ROOT / "runs" / "realfim" / f"{args.name}-{args.subset}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    srv_args, ctx = server_args(cfg, "quality", parallel=args.parallel)
+    parallel = args.parallel or cfg["server"]["quality"]["parallel"]
+    srv_args, ctx = server_args(cfg, "quality", parallel=parallel)
     prov = provenance(model=args.model, server_args=srv_args, ctx=ctx, extra={"subset": args.subset, "n_items": len(items)})
     t0 = time.time()
     with LlamaServer(args.model, ctx_size=ctx, ngl=99, extra_args=srv_args, log_path=out_dir / "server.log") as srv:
         prov["server_props"] = {k: srv.client.props().get(k) for k in ("build_info", "model_path", "n_ctx")}
-        with ThreadPoolExecutor(args.parallel) as pool:
+        with ThreadPoolExecutor(parallel) as pool:
             recs = list(pool.map(lambda it: score_item(srv.client, it, rcfg["max_middle_tokens"]), items))
     prov["wall_s"] = round(time.time() - t0, 1)
     with open(out_dir / "items.jsonl", "w") as f:
@@ -276,8 +277,9 @@ def cmd_hf_check(args: argparse.Namespace) -> None:
     run_items = [json.loads(l) for l in open(Path(args.server_run) / "items.jsonl")]
     run_items = [r for r in run_items if "logprob" in r][: args.n]
     items = {it.id: it for it in load_items(REPO_ROOT / rcfg["data_dir"], [r["id"] for r in run_items])}
-    tok = InfillTokenizer.from_pretrained(args.model)  # llama.cpp-exact tokenization (C4)
-    model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=torch.float32).cuda().eval()
+    tok = InfillTokenizer.from_pretrained(args.model, revision=args.revision)  # llama.cpp-exact tokenization (C4)
+    model = AutoModelForCausalLM.from_pretrained(args.model, revision=args.revision,
+                                                 torch_dtype=torch.float32).cuda().eval()
     q = cfg["server"]["quality"]
     server = ServerConfig(n_batch=q["batch"], n_ctx=q["ctx"])
     rows = []
@@ -309,10 +311,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--model", required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--subset", default="baseline", choices=["baseline", "fast", "full"])
-    p.add_argument("--parallel", type=int, default=8)
+    p.add_argument("--parallel", type=int, default=0, help="server slots and requests in flight (default: config)")
     p.add_argument("--limit", type=int, default=0)
     p = sub.add_parser("hf-check")
     p.add_argument("--model", default="Qwen/Qwen2.5-Coder-0.5B")
+    p.add_argument("--revision", default="8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301",
+                   help="HF revision; the default is the snapshot the 0.5B GGUFs are converted from")
     p.add_argument("--server-run", required=True)
     p.add_argument("--n", type=int, default=50)
     args = ap.parse_args(argv)

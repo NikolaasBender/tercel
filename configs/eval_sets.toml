@@ -92,3 +92,5 @@ sessions_private = "evals/own-repo/latency-sessions-v1.json"     # file text + k
 seed = 20261224
 n_sessions = 9                # one per own repo
 episodes_per_session = 3
+ring_chunks = 16             # starting ring of the v1 sessions (built before D021); laptop-run --ring-n-chunks N
+                             # trims it to the newest N, so one sessions file serves E02 and every E15 arm

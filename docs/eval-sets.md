@@ -19,7 +19,7 @@ The own-repo, abstain and latency sets are **editor-shaped**: each item is a cur
 - `input_prefix`: up to 256 lines above the cursor line.
 - `prompt`: the cursor line up to the cursor, or `""` if that is only whitespace. In that case the extension strips that many leading spaces from the suggestion, so the model has to generate the indentation itself.
 - `input_suffix`: the rest of the cursor line, then the next 64 lines.
-- `input_extra`: up to 16 chunks.
+- `input_extra`: the ring-buffer chunks (up to 16 in the extension's default; 8 in the tercel preset, [D021](decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)).
 - Also `n_predict: 128` and `n_indent`: the server stops at the first new line indented less than the cursor line, **blank lines included**.
 
 The server's answer then goes through `postprocess_suggestion`, the extension's own clean-up (`removeTrailingNewLines`, `shouldDiscardSuggestion`, `updateSuggestion`, `removeLeadingSpaces`). **We score the suggestion the editor would display**, not the raw `content`.
@@ -103,8 +103,9 @@ uv run python -m tercel.eval.realfim run --model data/gguf/<model>.gguf --name <
   - llama.vscode would auto-trigger at the cursor;
   - the **ground truth itself survives the editor's post-processing and the server's `n_indent` stop unchanged**, so a perfect model can score;
   - at most 6 items per file and 25% per repo.
-- **Extra context:** a steady-state ring buffer of up to 16 chunks. Fourteen are random slices of up to 32 lines from other qualifying files of the same repo (`pickChunk`). Up to 2 come from the same file, from the windows `addFimContextChunks` uses: 256–1024 lines above the cursor, and the 64 lines below the suffix window.
-- **Build stats (v1):**
+- **Extra context:** a steady-state ring buffer of up to `ring_chunks` chunks (8 since D021; v1 used 16). All but 2 are random slices of up to 32 lines from other qualifying files of the same repo (`pickChunk`). Up to 2 come from the same file, from the windows `addFimContextChunks` uses: 256–1024 lines above the cursor, and the 64 lines below the suffix window. Short files have no such windows, so items carry 6.31 chunks on average at ring 8 (6–8; median 8,267 characters of extra context).
+- **Ring-size variants (E15).** `ownrepo build --ring-chunks N` writes `ownrepo-v2-ring<N>.jsonl`; `run --ring-chunks N` evaluates it (run dir `<name>-ring<N>-<subset>`). Each item's chunks come from its own RNG (`Random(f"{seed}/{id}")`), drawn after the items are chosen, so the variants share ids and cursors with `ownrepo-v2` and differ only in `chunks`. The ring-16 variant is byte-identical to `ownrepo-v1.jsonl`.
+- **Build stats (v1 and v2 alike):**
   - by kind: random 240, statement 143, call 137, expression 119, block 106, function_body 55;
   - by language: python 629, tsx 59, javascript 38, bash 38, typescript 36;
   - 327 distinct files.
@@ -114,7 +115,7 @@ uv run python -m tercel.eval.realfim run --model data/gguf/<model>.gguf --name <
 - **EM normalized:** equality after stripping trailing whitespace from every line and dropping leading and trailing blank lines. Leading whitespace within a line is kept, since an extra space is visible in the editor.
 - **Suppression rate:** share of items where the editor shows nothing (the suggestion is discarded or whitespace-only). Every item here has a non-empty correct answer, so this is the cost side of abstention. It answers the plan's open question, "does the abstain share need tuning to avoid suppressing good suggestions?".
 
-**Privacy.** Items live in `evals/own-repo/ownrepo-v1.jsonl` (gitignored, with a `.sha256` sidecar checked on load). Committed are the builder, the config and `evals/manifests/ownrepo-files.json`. The manifest lists repo, commit, path, sha256 and git blob id for every qualifying file, but no content; it is meant for decontaminating training data. Building twice gave byte-identical outputs (sha256 `45d3b50f…` for the items).
+**Privacy.** Items live in `evals/own-repo/ownrepo-v2.jsonl` (gitignored, with a `.sha256` sidecar checked on load). Committed are the builder, the config and `evals/manifests/ownrepo-files.json`. The manifest lists repo, commit, path, sha256 and git blob id for every qualifying file, but no content; it is meant for decontaminating training data. Hashes of the post-fix builds (2026-12-22, built twice, byte-identical): items v2 `aedbe25a…`, ring 4 `a9c97eb3…`, ring 16 `45d3b50f…` (= v1, pre-fix), manifest `49a2094a…` (= pre-fix); full values in the [Evals2 worklog](journal/worklogs/2026-12-22-Evals2.md).
 
 ```bash
 uv run python -m tercel.eval.ownrepo run --model data/gguf/<model>.gguf --name <model>   # modes: editor, argmax
@@ -129,7 +130,7 @@ uv run python -m tercel.eval.ownrepo run --model data/gguf/<model>.gguf --name <
 - `close` (~40%): just before a short closing remainder (`)`, `):`, `]);`, `})`, …) when the character before the cursor ends a syntax node and is not an opener, comma or operator. A non-empty argument list is closed there, so there is nothing to add.
 
 **Sources:**
-- **own** (400, private: `evals/own-repo/abstain-v1.jsonl`): qualifying files from Nick's repos, with a ring buffer as above.
+- **own** (400, private: `evals/own-repo/abstain-v2.jsonl`, ring 8; E15 variants `abstain-v2-ring{4,16}.jsonl` via `build/run --ring-chunks N`, same cursors): qualifying files from Nick's repos, with a ring buffer as above.
   - All 400 positions are **stable**: the cursor line and the next line sit in one unchanged block between the file's first committed version and HEAD, so no one ever inserted code there.
   - Positions where code *was* later inserted are excluded.
 - **public** (400): post-commit files from Real-FIM-Eval's `add` split (`prompt + canonical_solution + suffix`), at least 3 lines away from the commit's insertion, one position per file, 12 languages.
@@ -169,3 +170,5 @@ uv run python -m tercel.eval.realfim run --model M --name N --subset fast
 See [E02](experiments/E02-latency.md) for the protocol and results. `latency.py` replays nine editing sessions, one per own repo, against a llama-server started with llama.vscode's preset flags. In each session the user opens a file, jumps to three places, deletes a block of 2–6 lines, retypes it at a seeded human pace and saves. The replay mirrors the extension's request logic: serialization, cancellation, the client LRU cache with typed-ahead matching, future-suggestion requests, ring-buffer warm-up requests and auto-trigger skips. **Time to suggestion** = time from sending a main `/infill` request to receiving its response.
 
 The replay is stdlib-only and runs on the laptop's system `python3`.
+
+The sessions file (`latency-sessions-v1.json`, sha256 `7ec067cd…`, rebuilt twice on 2026-12-22 with the same hash) starts every session with a 16-chunk ring (`[latency] ring_chunks`, independent of the eval sets' 8 since D021). `laptop-run --ring-n-chunks N` trims it to the newest N, so one file serves E02 and every E15 arm.

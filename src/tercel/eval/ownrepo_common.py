@@ -121,6 +121,16 @@ def server_args(cfg: dict[str, Any], profile: str, parallel: int | None = None) 
     return args, s["ctx"]
 
 
+def ring_variant(path: str, ring: int | None, default: int) -> str:
+    """Item-file path for a ring-size variant (E15): ``x.jsonl`` -> ``x-ring<N>.jsonl``; the configured ring
+    size (``default``) keeps the canonical path. Variants are built from the same seed, so their items have
+    the same ids and cursors as the canonical set and differ only in ``chunks``."""
+    if ring is None or ring == default:
+        return path
+    p = Path(path)
+    return str(p.with_name(f"{p.stem}-ring{ring}{p.suffix}"))
+
+
 # -- editor items ---------------------------------------------------------------
 def read_jsonl(path: str | os.PathLike, verify: bool = True) -> list[dict[str, Any]]:
     """Read a JSONL file; if it has a ``.sha256`` sidecar (written by ``write_jsonl``), check it first.
@@ -218,12 +228,13 @@ def score_editor_item(client: Any, item: dict[str, Any], mode: str) -> dict[str,
 
 
 def run_editor_items(model: str, items: list[dict[str, Any]], modes: list[str], out_dir: Path,
-                     parallel: int = 8, extra: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
+                     parallel: int = 0, extra: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     from concurrent.futures import ThreadPoolExecutor
 
     from tercel.eval.client import LlamaServer
 
     cfg = load_cfg()
+    parallel = parallel or cfg["server"]["quality"]["parallel"]
     srv_args, ctx = server_args(cfg, "quality", parallel=parallel)
     out_dir.mkdir(parents=True, exist_ok=True)
     prov = provenance(model, srv_args, ctx, extra={**(extra or {}), "n_items": len(items), "modes": modes})

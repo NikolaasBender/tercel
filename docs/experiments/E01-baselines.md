@@ -1,6 +1,6 @@
 # E01: Baselines (Qwen2.5-Coder-0.5B at bf16, Q8_0 and Q4_K_M; 1.5B at Q4_K_M)
 
-- **Status:** blocked: the workstation's RAM is faulty (silent bit flips, 2026-12-20); no number from it is valid until the hardware is fixed. The harness, fast subset and patches are ready.
+- **Status:** running (post-RAM-fix, 2026-12-22). Infrastructure re-verified and eval sets rebuilt ([Evals2 worklog](../journal/worklogs/2026-12-22-Evals2.md)). The D015 slot measurement started 15:42 EST (`runs/safim/slotcheck-20261222/`); `runs/e01-20261222/after-slotcheck.sh` applies its rule and then runs the queue (0.5B Q4_K_M first). No post-fix number yet. Progress: `runs/e01-20261222/progress.txt`; tables: `uv run python -m tercel.eval.e01_report {safim,other}`.
 - **Phase:** 0 ([plan](../plan.md))
 - **Paper:** baseline table; the success criterion "SAFIM pass@1, averaged over block, control and api: equal or higher" than 0.5B Q4_K_M.
 
@@ -18,6 +18,10 @@ What do the four stock baselines score on SAFIM, through the same llama-server p
 - **Config:** the harness `src/tercel/eval/safim.py` with SAFIM at commit `95432865` plus `patches/safim/0001–0006` (branch `tercel/llama-server-backend`, head `7faff03`), and ExecEval `dd693865` plus `patches/safim/execeval/0001` with `NUM_WORKERS=16`. Server: `-c 32768 -ngl 99 -b 1024 -ub 1024 -np 8 --kv-unified`, CUDA build. Greedy decoding, `n_predict` 128, `cache_prompt` false. Modes: `infill` (primary) and `standard` (for comparability). No seeds are involved (greedy).
 - **Metric(s):** pass@1 per split with its binomial SE; the primary number is the unweighted mean over block, control and api; block_v2 is reported separately. Secondary (infill mode): `pass@1_vscode_postprocess`. This is a reference measurement, so no threshold decides anything here. The student is later judged against the 0.5B Q4_K_M primary number.
 - **Budget:** estimate: about 1–2 h of GPU generation per (model, mode) with 8 parallel slots, and about 1 h of ExecEval per (model, mode) on 16 workers. That is roughly 16–24 h for the 4 models × 2 modes, with scoring overlapping the next generation.
+- **Post-fix amendments (2026-12-22, written before any post-fix run):**
+  - **GGUFs:** the workstation rebuilds by `safim_baselines` (two identical builds each, bf16 bit-identical to the HF safetensors) replace the laptop files as the source ([D023](../decisions.md#d023-hardware-cleared-48-gb-without-the-bad-stick-d012-restrictions-lifted); the laptop was offline). Their tensors equal the laptop builds' (checked by Inference2 for Q4_K_M: all 290 tensors identical; bf16 `1d3d70fe…` was already shown tensor-identical to the laptop bf16).
+  - **Slots:** the server setting follows the D015 measurement below: 8 slots if greedy outputs agree with 1 slot on ≥ ~99% of the fast subset, else 1 slot per server. A 1-slot setting may run several 1-slot servers side by side on the GPU (`--servers K`); each still decodes one request at a time.
+  - **ExecEval** image rebuilt from scratch (`sha256:1039b68c…`); gold check 300/300, twice.
 
 ### Environment
 
@@ -60,7 +64,16 @@ None yet. These tables are filled in once the runs finish; every cell will carry
 
 **Fast-subset tracking** (`configs/fast_eval_safim.json`, 1,060 ids; `python -m tercel.eval.safim_fast track`): fast estimate ± SE against the full score for each model and split, and the model-to-model gaps under both. To be filled from the same runs.
 
-**Published numbers.** The SAFIM leaderboard (checked 2026-12-20) lists only Qwen2.5-Coder-32B among Qwen models (block 61.05, control 74.64, api 77.74, average 71.15). It was run with SAFIM's sampled protocol (T = 0.2, top-p 0.95), not greedy. We found no published SAFIM number for Qwen2.5-Coder-0.5B or 1.5B under a FIM prompt. One paper reports chat-prompted numbers, which are not comparable ([docs/eval-safim.md](../eval-safim.md#published-numbers-to-compare-against)).
+**Published numbers** (re-checked 2026-12-22). The SAFIM leaderboard lists only Qwen2.5-Coder-32B among Qwen models (block 61.05, control 74.64, api 77.74, average 71.15; SAFIM's sampled protocol, T = 0.2, top-p 0.95). Two 2026 papers report FIM-prompted, greedy SAFIM numbers for the small base models (bf16/HF or vLLM; no quantization; longer generation limits than our 128 tokens), the closest comparison for our `standard` mode at bf16:
+
+| Source | Model | block | control | api | avg(b,c,a) | block_v2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| C³-Bench, [arXiv 2601.15879](https://arxiv.org/abs/2601.15879) Table 6 (vLLM, greedy, 1,024 new tokens) | 0.5B | 24.3 | 37.9 | 49.7 | 37.3 | — |
+| same | 1.5B | 37.3 | 39.6 | 66.5 | 47.8 | — |
+| SRI-Coder, [ACL 2026 long 361](https://aclanthology.org/2026.acl-long.361.pdf) Table 4, FIM rows (vLLM, greedy, 256 new tokens) | 0.5B | 24.6 | 37.2 | 47.7 | 36.5 | 30.5 |
+| same | 1.5B | 38.9 | 52.6 | 64.8 | 52.1 | 44.8 |
+
+(avg(b,c,a) for SRI-Coder is computed here from their per-split numbers; their own "Average" column includes block_v2: 35.0 and 50.3.) A chat-prompted paper (SynConfRoute) is not comparable ([eval-safim.md](../eval-safim.md#published-numbers-to-compare-against)).
 
 ### Deviations from protocol
 

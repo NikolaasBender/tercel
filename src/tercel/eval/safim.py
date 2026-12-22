@@ -73,8 +73,10 @@ RUNS_DIR = REPO_ROOT / "runs" / "safim"
 GGUF_DIR = REPO_ROOT / "data" / "gguf"
 
 # llama-server flags for quality runs: llama.vscode's completion preset batch sizes (they set
-# /infill's prefix/suffix token budgets), 8 slots sharing one unified 32k KV pool.
-SERVER_ARGS = ["-b", "1024", "-ub", "1024", "-np", "8", "--kv-unified", "--no-webui"]
+# /infill's prefix/suffix token budgets), `-np <slots>` slots sharing one unified 32k KV pool.
+# --slots 1 --servers K runs K one-slot servers under one GPU lock: each server decodes one request at a
+# time (batch composition can't change outputs, D015) while the GPU still serves K requests at once.
+SERVER_ARGS = ["-b", "1024", "-ub", "1024", "--kv-unified", "--no-webui"]
 SERVER_CTX = 32768
 
 
@@ -203,7 +205,12 @@ def resolve_gguf(model: str, gguf: str | None) -> Path:
 
 # ------------------------------------------------------------------ phases
 def generate(model: str, gguf: Path, mode: str, splits: Iterable[str], ids: dict | None,
-             ngl: int, backend: str, workers: int, note: str | None) -> None:
+             ngl: int, backend: str, slots: int, servers: int, note: str | None) -> None:
+    import contextlib
+    import os
+
+    from tercel.eval.client import acquire_gpu_lock
+
     todo: dict[str, list[dict]] = {}
     for split in splits:
         out_dir = RUNS_DIR / model / mode / split
@@ -216,40 +223,70 @@ def generate(model: str, gguf: Path, mode: str, splits: Iterable[str], ids: dict
         return
 
     gguf_sha = sha256_file(gguf)
-    log_path = RUNS_DIR / model / f"server-{mode}.log"
     server_cmd = [str(REPO_ROOT / "scripts" / "llama.sh"), "--backend", backend, "llama-server"]
-    # LlamaServer holds the GPU lock for the server's lifetime when it may use the GPU.
-    with LlamaServer(gguf, server_cmd=server_cmd, ctx_size=SERVER_CTX, ngl=ngl, extra_args=SERVER_ARGS,
-                     log_path=log_path) as srv:
-        props = srv.client.props()
-        for split, problems in todo.items():
-            out_dir = RUNS_DIR / model / mode / split
-            meta = {
-                "model": model, "gguf": str(gguf.relative_to(REPO_ROOT) if gguf.is_relative_to(REPO_ROOT) else gguf),
-                "gguf_sha256": gguf_sha, "mode": mode, "split": split, "host": socket.gethostname(),
-                "server_cmd": " ".join(srv.command()), "build_info": props.get("build_info"),
-                "llama_cpp_props": {k: props.get(k) for k in ("n_ctx", "total_slots", "model_path")},
-                "dataset": SAFIM_DATASET, "dataset_revision": SAFIM_DATASET_REVISION,
-                "safim_commit": safim_head(), "tercel_commit": git_head(),
-                "n_predict": N_PREDICT, "sampling": GREEDY, "cache_prompt": False,
-                "post_processors": POST_PROCESSORS[split], "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                "note": note,
-            }
-            out_dir.mkdir(parents=True, exist_ok=True)
-            with open(out_dir / "meta.json", "a") as f:  # one line per (resumed) generation session
-                f.write(json.dumps(meta) + "\n")
-            writer = JsonlWriter(out_dir / "generations.jsonl")
-            t0, n = time.time(), 0
-            try:
-                with ThreadPoolExecutor(workers) as pool:
-                    for rec in pool.map(lambda p: generate_one(srv.client, p, split, mode), problems):
-                        writer.write(rec)
-                        n += 1
-                        if n % 500 == 0 or n == len(problems):
-                            el = time.time() - t0
-                            print(f"[{model}/{mode}/{split}] gen {n}/{len(problems)} {n / el:.1f} it/s", flush=True)
-            finally:
-                writer.close()
+    # One GPU lock for all servers, held for their lifetime (each server inherits the fd).
+    lock_fd = acquire_gpu_lock() if ngl != 0 and backend != "cpu" else None
+    try:
+        with contextlib.ExitStack() as stack:
+            srvs = [stack.enter_context(LlamaServer(
+                gguf, server_cmd=server_cmd, ctx_size=SERVER_CTX, ngl=ngl, extra_args=[*SERVER_ARGS, "-np", str(slots)],
+                log_path=RUNS_DIR / model / (f"server-{mode}.log" if servers == 1 else f"server-{mode}-{i}.log"),
+                gpu_lock=False, lock_fd=lock_fd)) for i in range(servers)]
+            _generate_on(srvs, model, gguf, gguf_sha, mode, todo, slots, note)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+def _generate_on(srvs: list, model: str, gguf: Path, gguf_sha: str, mode: str, todo: dict[str, list[dict]],
+                 slots: int, note: str | None) -> None:
+    import queue
+
+    srv = srvs[0]
+    props = srv.client.props()
+    # a request takes a free slot token, so no server ever has more than `slots` requests in flight
+    tokens: queue.Queue = queue.Queue()
+    for s in srvs:
+        for _ in range(slots):
+            tokens.put(s.client)
+
+    def run_one(p: dict, split: str) -> dict:
+        client = tokens.get()
+        try:
+            return generate_one(client, p, split, mode)
+        finally:
+            tokens.put(client)
+
+    workers = slots * len(srvs)
+    for split, problems in todo.items():
+        out_dir = RUNS_DIR / model / mode / split
+        meta = {
+            "model": model, "gguf": str(gguf.relative_to(REPO_ROOT) if gguf.is_relative_to(REPO_ROOT) else gguf),
+            "gguf_sha256": gguf_sha, "mode": mode, "split": split, "host": socket.gethostname(),
+            "server_cmd": " ".join(srv.command()), "build_info": props.get("build_info"),
+            "n_servers": len(srvs), "slots_per_server": slots,
+            "llama_cpp_props": {k: props.get(k) for k in ("n_ctx", "total_slots", "model_path")},
+            "dataset": SAFIM_DATASET, "dataset_revision": SAFIM_DATASET_REVISION,
+            "safim_commit": safim_head(), "tercel_commit": git_head(),
+            "n_predict": N_PREDICT, "sampling": GREEDY, "cache_prompt": False,
+            "post_processors": POST_PROCESSORS[split], "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "note": note,
+        }
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with open(out_dir / "meta.json", "a") as f:  # one line per (resumed) generation session
+            f.write(json.dumps(meta) + "\n")
+        writer = JsonlWriter(out_dir / "generations.jsonl")
+        t0, n = time.time(), 0
+        try:
+            with ThreadPoolExecutor(workers) as pool:
+                for rec in pool.map(lambda p: run_one(p, split), problems):
+                    writer.write(rec)
+                    n += 1
+                    if n % 500 == 0 or n == len(problems):
+                        el = time.time() - t0
+                        print(f"[{model}/{mode}/{split}] gen {n}/{len(problems)} {n / el:.1f} it/s", flush=True)
+        finally:
+            writer.close()
 
 
 def score(model: str, mode: str, splits: Iterable[str], ids: dict | None, port: int, workers: int) -> None:
@@ -389,10 +426,42 @@ def gold_check(splits: Iterable[str], per_lang: int, port: int, workers: int, se
     return report
 
 
+def compare(model_a: str, model_b: str, mode: str, splits: Iterable[str]) -> dict:
+    """Agreement of two runs on their common items: raw output, post-processed completion, pass/fail.
+
+    Used for the D015 slot measurement (1 vs 8 server slots) and run-to-run repeatability. A pass/fail
+    comparison needs both runs scored; pass@1 deltas are on the common scored items."""
+    report: dict[str, Any] = {"a": model_a, "b": model_b, "mode": mode, "splits": {}}
+    tot = Counter()
+    for split in splits:
+        ga = {g["task_id"]: g for g in read_jsonl(RUNS_DIR / model_a / mode / split / "generations.jsonl")}
+        gb = {g["task_id"]: g for g in read_jsonl(RUNS_DIR / model_b / mode / split / "generations.jsonl")}
+        ra = {r["task_id"]: r for r in read_jsonl(RUNS_DIR / model_a / mode / split / "results.jsonl")}
+        rb = {r["task_id"]: r for r in read_jsonl(RUNS_DIR / model_b / mode / split / "results.jsonl")}
+        common = sorted(ga.keys() & gb.keys())
+        if not common:
+            continue
+        c = Counter(n=len(common), raw_same=sum(ga[t]["raw"] == gb[t]["raw"] for t in common),
+                    completion_same=sum(ga[t]["completion"] == gb[t]["completion"] for t in common))
+        scored = [t for t in common if t in ra and t in rb]
+        c["n_scored"] = len(scored)
+        c["pass_same"] = sum(ra[t]["passed"] == rb[t]["passed"] for t in scored)
+        c["pass_a"] = sum(bool(ra[t]["passed"]) for t in scored)
+        c["pass_b"] = sum(bool(rb[t]["passed"]) for t in scored)
+        tot.update(c)
+        report["splits"][split] = {**c, "raw_agreement": c["raw_same"] / c["n"],
+                                   "differing_raw": [t for t in common if ga[t]["raw"] != gb[t]["raw"]]}
+    report["all"] = {**tot, "raw_agreement": tot["raw_same"] / tot["n"] if tot["n"] else None,
+                     "completion_agreement": tot["completion_same"] / tot["n"] if tot["n"] else None,
+                     "pass_agreement": tot["pass_same"] / tot["n_scored"] if tot["n_scored"] else None}
+    return report
+
+
 # ------------------------------------------------------------------ CLI
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("phase", choices=["run", "generate", "score", "summary", "gold-check"])
+    ap.add_argument("phase", choices=["run", "generate", "score", "summary", "gold-check", "compare"])
+    ap.add_argument("--against", default=None, help="compare: the second run name")
     ap.add_argument("--model", help="run name (required except for gold-check); GGUF defaults to data/gguf/<model>.gguf")
     ap.add_argument("--gguf", default=None)
     ap.add_argument("--mode", choices=MODES, default="infill")
@@ -400,7 +469,8 @@ def main() -> None:
     ap.add_argument("--ids", default=None, help="subset file, e.g. configs/fast_eval_safim.json")
     ap.add_argument("--backend", choices=["cuda", "cpu"], default="cuda", help="scripts/llama.sh build to serve with")
     ap.add_argument("--ngl", type=int, default=99, help="GPU layers (cuda backend); the GPU lock is taken automatically")
-    ap.add_argument("--gen-workers", type=int, default=8, help="concurrent requests (matches -np 8)")
+    ap.add_argument("--slots", type=int, default=8, help="llama-server -np per server; requests in flight per server")
+    ap.add_argument("--servers", type=int, default=1, help="one-slot servers under one GPU lock (use with --slots 1)")
     ap.add_argument("--score-workers", type=int, default=16, help="concurrent ExecEval requests")
     ap.add_argument("--execeval-port", type=int, default=5000)
     ap.add_argument("--note", default=None, help="free-text provenance note stored in meta.json")
@@ -413,10 +483,16 @@ def main() -> None:
         return
     if not args.model:
         ap.error("--model is required")
+    if args.phase == "compare":
+        rep = compare(args.model, args.against, args.mode, args.splits)
+        print(json.dumps({k: v for k, v in rep.items() if k != "splits"} |
+                         {"splits": {s: {k: v for k, v in d.items() if k != "differing_raw"} for s, d in rep["splits"].items()}},
+                         indent=1))
+        return
     if args.phase in ("run", "generate"):
         ngl = 0 if args.backend == "cpu" else args.ngl
         generate(args.model, resolve_gguf(args.model, args.gguf), args.mode, args.splits, ids, ngl, args.backend,
-                 args.gen_workers, args.note)
+                 args.slots, args.servers, args.note)
     if args.phase in ("run", "score"):
         score(args.model, args.mode, args.splits, ids, args.execeval_port, args.score_workers)
     rows = summarize(args.model, args.mode, args.splits, ids, subset_name)

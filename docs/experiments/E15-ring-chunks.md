@@ -1,6 +1,6 @@
 # E15: llama.vscode ring size (4 / 8 / 16 chunks): latency against quality
 
-- **Status:** ready to run. The latency arms need the laptop, which has been offline on Tailscale since about 09:00 EST on 2026-12-22; the quality arms wait for the workstation RAM fix.
+- **Status:** ready to run. The latency arms need the laptop, which has been offline on Tailscale since about 09:00 EST on 2026-12-22. Quality arms: sets built and verified (2026-12-22); the runs are queued in `runs/e01-20261222/queue.sh` right after 0.5B Q4_K_M's E01 runs (progress: `runs/e01-20261222/progress.txt`; tables: `uv run python -m tercel.eval.e01_report e15`).
 - **Phase:** 0 (latency), then 6 (student)
 - **Paper:** [C15](../../paper/claims.md#c15), [D021](../decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)
 
@@ -20,6 +20,10 @@ How much latency does a smaller llama.vscode ring buffer (`ring_n_chunks`) save,
   - Run directories: laptop `~/tercel/runs/latency/ring<N>/<model>/`. Ring 16 is E02 run 2 (2026-12-22 01:44–03:21 UTC).
   - A memory and load sampler writes `~/tercel/runs/latency/memlog-e02e15.txt`.
 - **Quality setup:** own-repo and abstain items rebuilt with `ring_chunks` 4, 8 and 16 from the same seed, so the cursors match and only the extra context differs. Workstation only, after the RAM fix.
+  - Sets (built 2026-12-22, each twice with identical sha256; [Evals2 worklog](../journal/worklogs/2026-12-22-Evals2.md)): `ownrepo-v2-ring4.jsonl` `a9c97eb3…`, `ownrepo-v2.jsonl` (ring 8) `aedbe25a…`, `ownrepo-v2-ring16.jsonl` `45d3b50f…` (= v1); `abstain-v2-ring4.jsonl` `6b3f4182…`, `abstain-v2.jsonl` `ca26bd05…`, `abstain-v2-ring16.jsonl` `8a532de2…` (= v1). The 400 public abstain items have no extra context and are the same in every arm.
+  - Every non-chunk field is identical across the three arms, item by item. Each ring of size N holds N − 2 chunks from other files plus 0–2 from the same file, so the realized size is smaller: own-repo means 2.31 / 6.31 / 14.31 chunks (median 2.9k / 8.3k / 18.9k characters of extra context).
+  - The other-file chunks are nested: for all 800 own-repo items, ring 4's are the first 2 of ring 8's 6, which are the first 6 of ring 16's 14 (same per-item RNG). The 0–2 same-file chunks are drawn after them, so they can differ between arms: identical in all three arms for 670 of 800 items (including items without any).
+  - Commands: `uv run python -m tercel.eval.ownrepo run --model data/gguf/qwen2.5-coder-0.5b-q4_k_m.gguf --name qwen2.5-coder-0.5b-q4_k_m --ring-chunks N` (and `tercel.eval.abstain`); ring 8 is the E01 run. Tables: `uv run python -m tercel.eval.e01_report e15`.
 - **Metric:** median time to suggestion with a session-bootstrap CI; own-repo exact match (editor mode); unwanted-suggestion rate.
 - **Budget:** latency about 25 min per model and setting. Quality about 3 × 800 + 3 × 800 items per model.
 

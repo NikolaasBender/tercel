@@ -139,7 +139,7 @@ def cmd_sessions(args: argparse.Namespace) -> None:
                 continue
             episodes.append({"line": a, "n_lines": n})
         episodes.sort(key=lambda e: rng.random())
-        ring = ring_chunks(f, 0, by_repo[repo], random.Random(f"{lcfg['seed']}/{s}"), ocfg["ring_chunks"])[:-2] \
+        ring = ring_chunks(f, 0, by_repo[repo], random.Random(f"{lcfg['seed']}/{s}"), lcfg["ring_chunks"])[:-2] \
             if len(by_repo[repo]) > 1 else []
         for e in episodes:
             block = "\n".join(f.lines[e["line"]: e["line"] + e["n_lines"]])
