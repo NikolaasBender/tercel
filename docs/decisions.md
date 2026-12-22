@@ -203,3 +203,19 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 
 - **Date:** 2026-12-21
 - **Decision:** own-repo items, abstain items from Nick's code and latency session text stay in `evals/own-repo/` (gitignored). The per-file manifest (`evals/manifests/ownrepo-files.json`: paths, sha256 and git blob ids, no code) is also kept out of the public repo until Nick decides; decontamination reads it locally. Committed configs carry only repo names, commits, file hashes and line numbers. The parity prompts are excerpts of llama.cpp source (MIT) at the pinned commit.
+
+## D019 Employer-policy check closed
+
+- **Date:** 2026-12-21
+- **Context:** the plan's "Before publishing" note, and D004, left the employer-policy check open.
+- **Decision:** Nick confirmed that his employer has no say over this project. Upstream PRs, Hugging Face releases and the paper can go ahead on the project's own gates.
+- **Consequences:** publishing now depends only on technical gates, on [D018](#d018-privacy-of-the-own-repo-eval-data) for private data, and on re-authoring the patch commits.
+
+## D020 XMP off didn't fix the RAM; one chip on one DIMM is bad
+
+- **Date:** 2026-12-21
+- **Context:** Nick turned XMP off and kept all four DIMMs. Boot started 20:13 EST; MemTotal is still 80,202,648 kB.
+- **Evidence:** `scripts/ramtest.py` ran as 6 parallel processes of 9 GiB × 6 passes, alongside 20 `yes` CPU burners (logs `runs/ramtest/2026-12-21-postxmp-p{1..6}.log`). Five processes were clean. Process 2 found **15 bad words**, all within one ~30 KiB region (virtual offsets 0x1522d0a08–0x1522d7f18). The same words failed again on later passes: word 709209579, for example, failed in passes 0, 2 and 4. The flipped bits were only 44, 46 and 47, and the "zeros" pattern never failed. Bits 41–47 make up byte lane 5 of the 64-bit word, which on a standard non-ECC DIMM comes from a single chip. Together with the 2026-12-20 flips (bits 41–47), this points to one defective chip, not timing. Also, the 82 GB total doesn't fit Nick's guess of 2×16 + 2×32 GB.
+- **Decision:** Nick runs memtest86+ (`sudo apt install memtest86+`, then boot its GRUB entry) to get physical addresses and confirm, then removes or replaces the bad stick. Until a post-remedy ramtest is clean, D012's restrictions stay in force.
+- **Alternatives:** the kernel's `memtest=4` boot option, which reserves the bad pages it finds; pair-by-pair DIMM removal.
+- **Own-repo manifest:** Nick chose to keep it fully private, so [D018](#d018-privacy-of-the-own-repo-eval-data) stands with no public commitment hash.

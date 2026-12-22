@@ -4,7 +4,8 @@ Everything produced on the workstation on 2026-12-20 is **pre-fix and untrusted*
 
 ## 0. Clear the hardware
 
-- [ ] memtest86+ passes at least one full pass with the memory overclock off (XMP/DOCP disabled), or with the bad DIMM removed. Record the DIMM layout and settings in [decisions.md](decisions.md).
+- [x] XMP off (2026-12-21). It did **not** fix the RAM: 15 recurring bad words at bits 44/46/47 ([D020](decisions.md#d020-xmp-off-didnt-fix-the-ram-one-chip-on-one-dimm-is-bad)).
+- [ ] memtest86+: record the failing physical addresses and bit masks, then remove or replace the bad stick. Record the final DIMM layout in [decisions.md](decisions.md).
 - [ ] `uv run python scripts/ramtest.py --gb 48 --passes 6` reports `TOTAL bad words: 0`. Run it while the machine is under the agents' normal kind of load, since the errors showed up under load.
 - [ ] Run `uv run pytest` twice; both runs pass.
 
