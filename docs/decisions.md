@@ -302,3 +302,22 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
     - If PyTorch disagrees with itself at a comparable level, the student is still too undertrained or uncertain for a logit-parity gate (C14), and the next step is a longer-trained student.
     - If the llama.cpp gap is clearly above the noise floor, the diagnostic groups (activation quantizer on/off, exact attention, KV type, embedding type) locate it and the fix goes into the fork.
 - **Consequences:** Gate 0's parity half stays open until the grouped runs and the noise floor are in (`runs/inference2/chain-e04b.log`).
+
+## D027 Quality evals run on single-slot servers: multi-slot batching breaks greedy determinism
+
+- **Date:** 2026-12-22
+- **Evidence:** the GPU slot check, measured by Evals2's queue (`runs/safim/slotcheck-20261222/`, `runs/e01-20261222/slot-decision.json`, finished 22:22 UTC). Setup: 0.5B Q4\_K\_M, the 1,060-item SAFIM fast subset, greedy decoding, CUDA upstream `6a72ead8`, two repeats per arm.
+
+  | Comparison | infill: same raw output | infill: same pass/fail | standard: same raw output | standard: same pass/fail |
+  | --- | --- | --- | --- | --- |
+  | 1 slot vs 1 slot (repeat) | 1,060/1,060 | 100% | 1,060/1,060 | 100% |
+  | 1 slot vs 8 servers × 1 slot | 1,060/1,060 | 100% | 1,060/1,060 | 100% |
+  | 1 slot vs 8 slots | 77.8% / 76.0% | 97.4% / 97.2% | 70.2% / 70.8% | 97.5% / 97.4% |
+  | 8 slots vs 8 slots (repeat) | 77.5% | 97.9% | 72.4% | 97.5% |
+
+  Pooled agreement between 1 and 8 slots is 73.7%, far below the ~99% bar from D015. Pass counts with 1 slot: 416 (infill) and 381 (standard), the same on every 1-slot run. With 8 slots they drift to 416–418 and 375–377.
+- **Decision:** every quality metric (SAFIM, Real-FIM-Eval, own-repo, abstain) runs on servers with **one slot each**. Throughput comes from running 8 one-slot servers in parallel, which is measured bit-identical to a single server. Latency measurements (E02, E15) keep the editor's shipped multi-slot server, because they measure the deployed behaviour rather than a deterministic score.
+- **Consequences:**
+  - Results are reproducible bit for bit.
+  - About 2.5% of items flip pass/fail just from batching, which sets the noise floor for comparing models under multi-slot serving. Any comparison between tercel and a baseline at the 1–2 point level must use single-slot runs.
+  - This is a methods finding for the paper (C16).
