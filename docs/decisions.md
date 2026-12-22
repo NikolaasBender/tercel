@@ -250,3 +250,16 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - Failures appear in round 1 of every run. Under sudo there are far more of them than in the 2026-12-21 non-root test (15). This is a larger test (85% of memory), and it re-tests the same weak rows across 6 patterns.
 - **Decision:** the single TEAMGROUP 32 GB stick tested in channel A DIMM 1 fails on its own, so it is the prime suspect. One check is still missing to rule out the slot or channel A of the memory controller: the *other* 32 GB stick alone in the same slot should PASS. After that, run without the bad stick (2 × 8 + 1 × 32 = 48 GB, or replace it; TEAMGROUP desktop memory normally carries a lifetime warranty), then do the final 3-round check (`after-ram-fix.md` step 0).
 - **Consequences:** D012's restrictions stay until the final check passes.
+
+## D023 Hardware cleared: 48 GB without the bad stick; D012 restrictions lifted
+
+- **Date:** 2026-12-22
+- **Evidence** (`runs/ramtest/dimm-hunt.tsv`):
+  - **Swap check:** the other TEAMGROUP 32 GB stick alone in the same slot (channel A DIMM 1, 13:30 EST, sudo, 2 rounds) gives **PASS, 0 bad words**. This confirms the removed stick, not the slot, was bad.
+  - **Final layout:** 2 × 8 GB Corsair `CMK16GX4M2B3000C15` (DIMM 1 of A and B) plus 1 × 32 GB TEAMGROUP (channel B DIMM 0), 48,221,092 kB, 2133 MT/s. It passed Nick's 2-round sudo run (14:17 EST) and the parent's 3-round non-root run (14:18–14:29 EST, 0 bad words, `runs/ramtest/dimm-20261222-141805`).
+  - **Test suite:** passed twice after the fix (56 passed, 1 skipped each time).
+- **Decision:** D012's stop on results and artifacts is lifted. Its integrity practices stay as good practice: published hashes, double-produce-and-compare for artifacts used downstream, tests run twice. Everything marked pre-fix is regenerated per [after-ram-fix.md](after-ram-fix.md).
+- **Consequences:**
+  - The workstation now has 48 GB (was 80), so data-build and eval parallelism shrink.
+  - The bad stick is out. Replace it under warranty to get back to 80 GB, then re-run `dimm_check` (`ROUNDS=3`) after installing the replacement.
+  - The laptop is offline, so the baseline GGUFs are rebuilt on the workstation (double conversion) and become the E01 source. The tensor data is compared with the laptop files when the laptop returns. This partly overrides [D015](#d015-evaluation-protocol-details) ("laptop GGUFs as single source").

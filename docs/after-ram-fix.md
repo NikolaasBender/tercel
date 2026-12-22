@@ -5,8 +5,8 @@ Everything produced on the workstation on 2026-12-20 is **pre-fix and untrusted*
 ## 0. Clear the hardware
 
 - [x] XMP off (2026-12-21). It did **not** fix the RAM: 15 recurring bad words at bits 44/46/47 ([D020](decisions.md#d020-xmp-off-didnt-fix-the-ram-one-chip-on-one-dimm-is-bad)).
-- [ ] Find the bad DIMM with `scripts/dimm_check.sh`; the procedure is below. Record the final DIMM layout in [decisions.md](decisions.md).
-- [ ] Final check with the final DIMM layout: `sudo ROUNDS=3 scripts/dimm_check.sh "final"` prints **PASS**. memtest86+ is optional extra evidence.
+- [x] Find the bad DIMM with `scripts/dimm_check.sh` (2026-12-22): the TEAMGROUP 32 GB stick from channel A DIMM 1 is bad and was removed ([D022](decisions.md#d022-the-bad-dimm-one-teamgroup-ud4-3200-32-gb-stick-pending-a-swap-check)).
+- [x] Final check on the 48 GB layout: PASS in Nick's 2-round sudo run and the parent's 3-round run ([D023](decisions.md#d023-hardware-cleared-48-gb-without-the-bad-stick-d012-restrictions-lifted)).
 
 ### Finding the bad DIMM
 
