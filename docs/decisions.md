@@ -232,3 +232,21 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **New experiment E15:** latency and quality at 4, 8 and 16 chunks.
 - **Alternatives:** 8,192-token sequences that match the default editor (about half as many FIM examples per token, and lower throughput, which wasn't measured); keeping 4,096 and dropping chunks in training only (a mismatch between training and deployment).
 - **Consequences:** overrides [D016](#d016-e02-measures-the-editor-as-shipped) ("the editor as shipped") for the ring size only. Every other extension default stays. The ring setting becomes part of the tercel preset that ships to llama.vscode (plan output "Preset for the student"). The paper has to report it, with E15 showing what it costs in quality and gains in latency. E02 run 2 (16 chunks) is kept as the as-shipped reference.
+
+## D022 The bad DIMM: one TEAMGROUP-UD4-3200 32 GB stick (pending a swap check)
+
+- **Date:** 2026-12-22
+- **Context:** Nick ran `sudo scripts/dimm_check.sh` (2 rounds × 6 passes, 8 testers covering about 85% of available RAM, with CPU burners) on three DIMM layouts. History is in `runs/ramtest/dimm-hunt.tsv`.
+- **Inventory** (`dmidecode -t 17`): 2 × 8 GB Corsair `CMK16GX4M2B3000C15` in DIMM 0 of channels A and B, and 2 × 32 GB `TEAMGROUP-UD4-3200` in DIMM 1 of channels A and B. That's 80 GB in total, which explains the 82 GB `lsmem` figure; Nick had remembered 2×16 + 2×32. With XMP off, the speed is 2133 MT/s with all four installed and 2400 MT/s with only the 32 GB sticks.
+- **Evidence:**
+
+  | Layout | MemTotal | Verdict | Bad words | Byte lanes (bit counts) |
+  | --- | --- | --- | --- | --- |
+  | all 4 (2133 MT/s) | 80.2 GB | FAIL | 959 | 5: 1,336 · 6: 338 · 7: 394 |
+  | 2 × 32 GB only, DIMM 1 of A and B (2400 MT/s) | 63.7 GB | FAIL | 868 | 5: 1,168 · 6: 198 · 7: 253 |
+  | one 32 GB, channel A DIMM 1 ("close red slot") | 31.8 GB | FAIL | 947 | 5: 1,286 · 6: 324 · 7: 408 |
+
+  - In every layout the flips fall only in bits 40–63, most of them in byte lane 5. They concentrate in a few physical 1 MiB regions: about 740 of the bad words in one region per run, and 3–5 distinct regions in all.
+  - Failures appear in round 1 of every run. Under sudo there are far more of them than in the 2026-12-21 non-root test (15). This is a larger test (85% of memory), and it re-tests the same weak rows across 6 patterns.
+- **Decision:** the single TEAMGROUP 32 GB stick tested in channel A DIMM 1 fails on its own, so it is the prime suspect. One check is still missing to rule out the slot or channel A of the memory controller: the *other* 32 GB stick alone in the same slot should PASS. After that, run without the bad stick (2 × 8 + 1 × 32 = 48 GB, or replace it; TEAMGROUP desktop memory normally carries a lifetime warranty), then do the final 3-round check (`after-ram-fix.md` step 0).
+- **Consequences:** D012's restrictions stay until the final check passes.
