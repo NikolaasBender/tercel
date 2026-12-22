@@ -219,3 +219,16 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Decision:** Nick runs memtest86+ (`sudo apt install memtest86+`, then boot its GRUB entry) to get physical addresses and confirm, then removes or replaces the bad stick. Until a post-remedy ramtest is clean, D012's restrictions stay in force.
 - **Alternatives:** the kernel's `memtest=4` boot option, which reserves the bad pages it finds; pair-by-pair DIMM removal.
 - **Own-repo manifest:** Nick chose to keep it fully private, so [D018](#d018-privacy-of-the-own-repo-eval-data) stands with no public commitment hash.
+
+## D021 tercel editor preset: 8 ring chunks, 4,096-token training sequences
+
+- **Date:** 2026-12-22
+- **Context:** the real llama.vscode capture (journal 2026-12-22) showed the ring buffer filling to its default 16 chunks within minutes. Real prompts reached 7,198 tokens, 6,412 of them extra context (about 400 tokens per chunk). D017's 4,096-token training sequences can't hold that. E02 also showed that time to suggestion is dominated by prompt processing (C15).
+- **Decision** (Nick, from three options):
+  - **Preset:** the comparison runs llama.vscode with `ring_n_chunks = 8` for both the baseline and the student. The extension's default is 16.
+  - **Training data:** stays at 4,096-token sequences, with ring sizes drawn up to 8 (`configs/data.toml [vscode]`). 8 chunks (~3.2k tokens) plus the server's 768-token prefix and 256-token suffix budgets and up to 256 middle tokens can still exceed 4,096. When it does, the formatter drops the oldest chunks whole. The data report gives the share of examples where that happened (`chunks_dropped_to_fit`), and the share of examples with the full ring.
+  - **Eval sets:** the own-repo and abstain sets switch to 8 chunks (`ownrepo-v2`, `abstain-v2`).
+  - **E02:** the latency reference is re-measured at 8 chunks.
+  - **New experiment E15:** latency and quality at 4, 8 and 16 chunks.
+- **Alternatives:** 8,192-token sequences that match the default editor (about half as many FIM examples per token, and lower throughput, which wasn't measured); keeping 4,096 and dropping chunks in training only (a mismatch between training and deployment).
+- **Consequences:** overrides [D016](#d016-e02-measures-the-editor-as-shipped) ("the editor as shipped") for the ring size only. Every other extension default stays. The ring setting becomes part of the tercel preset that ships to llama.vscode (plan output "Preset for the student"). The paper has to report it, with E15 showing what it costs in quality and gains in latency. E02 run 2 (16 chunks) is kept as the as-shipped reference.

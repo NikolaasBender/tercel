@@ -58,7 +58,7 @@ exclude_name_re = '(\.min\.(js|css)$|\.d\.ts$|_pb2\.py$|\.generated\.)'
 max_file_bytes = 200_000
 max_line_chars = 400         # files with any longer line are treated as generated/minified
 out_dir = "evals/own-repo"
-items_file = "evals/own-repo/ownrepo-v1.jsonl"
+items_file = "evals/own-repo/ownrepo-v2.jsonl"   # v2: 8-chunk ring (D021); v1 used 16
 manifest_file = "evals/manifests/ownrepo-files.json"
 seed = 20261220
 n_items = 800
@@ -67,10 +67,10 @@ max_items_per_file = 6
 middle_max_lines = 8
 middle_max_chars = 400
 middle_max_tokens = 96       # leaves room inside llama.vscode's n_predict = 128
-ring_chunks = 16             # llama.vscode ring_n_chunks
+ring_chunks = 8              # llama.vscode ring_n_chunks in the tercel preset (D021; extension default 16)
 
 [abstain]
-items_file = "evals/own-repo/abstain-v1.jsonl"
+items_file = "evals/own-repo/abstain-v2.jsonl"   # v2: 8-chunk ring (D021)
 # public items are committed as (Real-FIM-Eval id, cursor offset) pairs only; text is rebuilt from the dataset
 public_items_file = "evals/abstain-public-v1.json"
 seed = 20261222

@@ -420,7 +420,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         items = items[: args.limit]
     out_dir = REPO_ROOT / "runs" / "ownrepo" / f"{args.name}-{args.subset}"
     res = run_editor_items(args.model, items, args.modes, out_dir, parallel=args.parallel,
-                           extra={"set": "ownrepo-v1", "subset": args.subset})
+                           extra={"set": Path(cfg["ownrepo"]["items_file"]).stem, "subset": args.subset})
     summary = {m: summarize(rows) for m, rows in res.items()}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps({m: s["all"] for m, s in summary.items()}, indent=1))

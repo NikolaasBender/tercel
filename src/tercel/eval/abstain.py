@@ -2,7 +2,7 @@
 
 Two sources, one construction:
 
-* **own** (private, ``evals/own-repo/abstain-v1.jsonl``): qualifying files of
+* **own** (private, ``evals/own-repo/abstain-v2.jsonl``; v2 = 8-chunk ring, D021): qualifying files of
   Nick's repos (same scan as the own-repo FIM set), with llama.vscode-style
   ring-buffer extra context from the same repo.
 * **public** (committed, ``evals/abstain-public-v1.json``): post-commit files of
@@ -305,7 +305,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         items = items[: args.limit]
     out_dir = REPO_ROOT / "runs" / "abstain" / f"{args.name}-{args.subset}"
     res = run_editor_items(args.model, items, args.modes, out_dir, parallel=args.parallel,
-                           extra={"set": "abstain-v1", "subset": args.subset})
+                           extra={"set": Path(cfg["items_file"]).stem, "subset": args.subset})
     by_id = {it["id"]: it for it in items}
     summary = {m: summarize(rows, by_id) for m, rows in res.items()}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")

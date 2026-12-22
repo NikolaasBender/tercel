@@ -5,7 +5,7 @@ Planned from [plan.md](../plan.md) on 2026-12-20. To start one, copy [_template.
 | ID | Phase | Experiment | Decides | Status |
 | --- | --- | --- | --- | --- |
 | [E01](E01-baselines.md) | 0 | Baselines: Qwen2.5-Coder-0.5B at bf16, Q8\_0 and Q4\_K\_M; 1.5B at Q4\_K\_M; SAFIM, Real-FIM-Eval, own-repo, abstain | The bar the student must clear | blocked: workstation RAM faulty (D012). Harnesses, fast subset and verified laptop GGUFs ready |
-| [E02](E02-latency.md) | 0 | Latency baseline on the laptop: median time to suggestion in llama.vscode | Latency criterion | done: run 2 is the reference (Q4\_K\_M 2.57 s, Q8\_0 2.70 s, bf16 3.02 s, 1.5B 4.03 s median). The check against a real capture is in progress |
+| [E02](E02-latency.md) | 0 | Latency baseline on the laptop: median time to suggestion in llama.vscode | Latency criterion | ring-8 reference (D021) ready to run, laptop offline; ring 16 as shipped: Q4\_K\_M 2.57 s, Q8\_0 2.70 s, bf16 3.02 s, 1.5B 4.03 s median |
 | [E03](E03-throughput.md) | 0 | 3090 throughput: student + teacher, tokens/s and VRAM | Replaces the budget estimates | done, pre-fix (D012): distill 5,759 tok/s at 14.0 GiB; fine-tune 11,024 tok/s. Re-run plus the 30-min run after the fix |
 | [E04](E04-parity.md) | 0 | Parity: PyTorch fake-quant against GGUF logits, 200 fixed prompts (top-1 ≥ 99%, mean KL < 0.01) | **Gate 0** | serving passed on both machines; parity blocked on the RAM fix and a briefly trained student (D014) |
 | E05 | 2 | Teacher LR sweep, 50M tokens each: 1e-5, 2e-5, 5e-5 | Teacher LR | planned |
@@ -18,3 +18,4 @@ Planned from [plan.md](../plan.md) on 2026-12-20. To start one, copy [_template.
 | E12 | 6 | Ship: TQ2\_0 / TQ1\_0 export, parity rerun, full eval, latency on the XPS | Success criteria | planned |
 | E13 | 6 | One week of daily use in llama.vscode; accept/reject tally | Real-use verdict | planned |
 | E14 | later | 1.5B teacher ablation | Whether a bigger teacher helps | planned |
+| [E15](E15-ring-chunks.md) | 0/6 | llama.vscode ring size 4 / 8 / 16: latency against own-repo quality | Whether the preset's 8 chunks (D021) is a good trade | ready; latency needs the laptop online, quality waits for the RAM fix |

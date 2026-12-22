@@ -76,6 +76,10 @@ max_df = 10
 threshold = 0.5
 report_thresholds = [0.1, 0.2, 0.3, 0.5, 0.8]
 
+# llama.vscode settings the examples mimic (D021): see configs/data.toml
+[vscode]
+ring_n_chunks = 8
+
 # llama-server flags the examples are rendered for (llama.vscode --fim-qwen-*-default preset)
 [server]
 n_batch = 1024

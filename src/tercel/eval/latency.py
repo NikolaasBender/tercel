@@ -490,8 +490,10 @@ def replay(srv: Server, sessions: list[dict[str, Any]], out: Path, seed: int) ->
         ed.filename = s["filename"]
         text = s["text"]
         lines = text.split("\n")
-        ed.ring = [{"text": c["text"], "time": 0, "filename": c["filename"]} for c in s["ring"]]
-        ed.ring_lines = [c["text"].split("\n")[:-1] for c in s["ring"]]
+        # newest chunks last (ring_timer appends and evicts from the front); a smaller ring keeps the newest
+        ring = s["ring"][-CFG.ring_n_chunks:] if CFG.ring_n_chunks > 0 else []
+        ed.ring = [{"text": c["text"], "time": 0, "filename": c["filename"]} for c in ring]
+        ed.ring_lines = [c["text"].split("\n")[:-1] for c in ring]
         ed.spawn(ed.ring_timer)
         # opening the file: the extension warms the server with the current ring
         ed.warmup(list(ed.ring))
@@ -529,6 +531,8 @@ def cmd_laptop_run(args: argparse.Namespace) -> None:
     global CFG
     if args.n_cmpl != CFG.max_parallel_completions:  # exploratory arm: llama-vscode.max_parallel_completions
         CFG = dataclasses.replace(CFG, max_parallel_completions=args.n_cmpl)
+    if args.ring_n_chunks != CFG.ring_n_chunks:  # llama-vscode.ring_n_chunks: tercel preset 8 (D021), E15 ablation
+        CFG = dataclasses.replace(CFG, ring_n_chunks=args.ring_n_chunks)
     out_dir = Path(args.out or f"runs/latency/{args.name}")
     out_dir.mkdir(parents=True, exist_ok=True)
     sessions = json.loads(Path(args.sessions).read_text())["sessions"]
@@ -658,6 +662,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--extra", nargs="*", default=[])
     p.add_argument("--n-cmpl", type=int, default=3,
                    help="llama-vscode.max_parallel_completions (default 3 = the extension's default)")
+    p.add_argument("--ring-n-chunks", type=int, default=16,
+                   help="llama-vscode.ring_n_chunks (default 16 = the extension's default; tercel preset 8, D021)")
     p.add_argument("--idle-load", type=float, default=1.5,
                    help="wait (<= 15 min) until the 1-min loadavg is below this (laptop desktop baseline ~0.7-1.3)")
     p = sub.add_parser("summarize")

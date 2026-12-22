@@ -86,6 +86,11 @@ max_df = 10
 threshold = 0.5
 report_thresholds = [0.1, 0.2, 0.3, 0.5, 0.8]
 
+# llama.vscode settings the examples mimic: the tercel preset keeps 8 ring chunks (D021; extension default 16),
+# which fits a real editor prompt into seq_len 4096 except for the largest chunks (dropped whole, counted in the report)
+[vscode]
+ring_n_chunks = 8
+
 # llama-server flags the examples are rendered for (llama.vscode --fim-qwen-*-default preset)
 [server]
 n_batch = 1024
