@@ -5,8 +5,22 @@ Everything produced on the workstation on 2026-12-20 is **pre-fix and untrusted*
 ## 0. Clear the hardware
 
 - [x] XMP off (2026-12-21). It did **not** fix the RAM: 15 recurring bad words at bits 44/46/47 ([D020](decisions.md#d020-xmp-off-didnt-fix-the-ram-one-chip-on-one-dimm-is-bad)).
-- [ ] memtest86+: record the failing physical addresses and bit masks, then remove or replace the bad stick. Record the final DIMM layout in [decisions.md](decisions.md).
-- [ ] `uv run python scripts/ramtest.py --gb 48 --passes 6` reports `TOTAL bad words: 0`. Run it while the machine is under the agents' normal kind of load, since the errors showed up under load.
+- [ ] Find the bad DIMM with `scripts/dimm_check.sh`; the procedure is below. Record the final DIMM layout in [decisions.md](decisions.md).
+- [ ] Final check with the final DIMM layout: `sudo ROUNDS=3 scripts/dimm_check.sh "final"` prints **PASS**. memtest86+ is optional extra evidence.
+
+### Finding the bad DIMM
+
+`scripts/dimm_check.sh "<label>"` fills about 85% of free RAM with 8 parallel pattern testers, keeps the other CPU threads busy (the chip failed under load), and repeats for 2 rounds by default, about 10–20 minutes in all. It prints **PASS** or **FAIL** and appends one line per run to `runs/ramtest/dimm-hunt.tsv`, which is the history across DIMM layouts.
+
+Run it with `sudo` to get two extras: the installed DIMMs from `dmidecode` (slot, size, speed, part number), and the physical address of each bad word. Repeated physical addresses mean the same cells are failing.
+
+1. **Baseline, all four DIMMs:** `sudo scripts/dimm_check.sh "all 4"`. Expect FAIL with flips in byte lane 5 (bits 40–47). The output also lists the DIMMs, which settles the 82 GB total that doesn't add up to 2×16 + 2×32. Note which round the failure appeared in: if it showed up in round 1, two clean rounds in a later layout are reasonable evidence; if it only showed up late, use `ROUNDS=4`.
+2. **Halve:** power off and keep only one pair, say the two 32 GB sticks, in the slots the board manual recommends for two DIMMs (usually A2/B2). Run `sudo scripts/dimm_check.sh "only 32GB pair (A2+B2)"`. FAIL means the bad stick is in this pair; PASS means it's in the other pair.
+3. **Split the guilty pair:** test each stick of that pair alone (one DIMM in A2), labelling each run with the stick, e.g. `"32GB stick #1 alone"`. The stick that FAILs is the bad one. Write down its label or serial from `dimms.txt` in the log dir.
+4. Put back every stick except the bad one, run step 0's final check, and add the layout and verdict to [decisions.md](decisions.md).
+
+If you have to run on the bad stick for a while, `sudo` runs list the bad physical pages. The kernel's `memmap=` option can hide those from Linux as a stopgap (escape `$` in GRUB). Treat that as temporary: weak cells it doesn't cover can still flip.
+
 - [ ] Run `uv run pytest` twice; both runs pass.
 
 ## 1. Inputs
