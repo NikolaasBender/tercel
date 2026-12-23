@@ -47,7 +47,18 @@ Pending.
 
 ## Deviations from protocol
 
-None yet.
+### Deviation: teacher selection widened (D039)
+
+Written 2026-12-23 ~14:20 EST, while E06 was training its 300M segment and **before any final eval had run** (only the 100M and 200M fast-subset monitoring numbers existed).
+
+- **Why:** E06's validation CE got worse after 50M tokens: FIM 0.7940 (50M) → 0.7980 (100M) → 0.8010 (150M) → 0.8038 (200M), and L2R 0.9535 → 0.9642 → 0.9720 → 0.9765, against stock 0.9239 / 0.9512. Fast SAFIM was +0.75 [−1.46, +2.96] at 100M and +1.33 [−1.03, +3.70] at 200M. E05's 50M-token arm at the same peak rate (5e-6, a full cosine schedule within 50M) beats every E06 checkpoint so far: val CE 0.7777 / 0.9382 and fast SAFIM +3.39 [+1.41, +5.37].
+- **Change ([D039](../decisions.md)):** E06 still runs to 500M as planned, with all its final evals. The teacher is then chosen from **three candidates**: stock 0.5B bf16, `e05-lr5e-6` (final, 50M tokens; export sha `f445cf44…`, GGUF `f4cd47bb…`) and E06 final (500M). This replaces the single keep/reject rule above.
+  1. **Same evals for every candidate:** full SAFIM (block, control, api, block_v2) in `infill` and `standard`, Real-FIM baseline sample, own-repo-v2 and abstain-v2. Each runs as a bf16 GGUF on the E01 harness and flags, paired on the same items. Stock's numbers come from E01. `e05-lr5e-6` runs after E06's final evals, by [`src/tercel/train/e05_full.sh`](../../src/tercel/train/e05_full.sh).
+  2. **Primary:** SAFIM `infill` avg(b,c,a). The best candidate wins if it beats the runner-up by ≥ 2 points, or by a paired 95% CI that excludes 0.
+  3. **Otherwise:** among the candidates that beat stock (by the same rule), pick by own-repo EM strict (`editor`), then by Real-FIM add mean char-level perplexity (lower is better). If none beats stock, keep stock (C08 refuted).
+  4. **Stock check:** a fine-tuned candidate is kept only if it beats stock on the primary metric by the same rule (≥ 2 points, or a paired CI excluding 0).
+  5. **Implementation:** [`tercel.train.select`](../../src/tercel/train/select.py) applies this rule mechanically and writes `runs/teacher/selection/selection.{json,md}`.
+  6. **Artifacts:** the winner is saved as `checkpoints/teacher-0.5b-sft` (HF + GGUF + `SHA256SUMS`, `sha256sum -c`). If E06's driver already saved E06 there and E06 doesn't win, its copy moves to `runs/teacher/e06-final/` and is re-verified.
 
 ## Takeaways
 
