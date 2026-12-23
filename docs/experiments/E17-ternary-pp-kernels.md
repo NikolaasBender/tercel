@@ -110,16 +110,23 @@ model checksums OK.
 | mutation: AVX2 pack ignores zero-scale blocks (development build, before the commit) | workstation | 7 TQ2\_0 cases fail (the test catches it); restored |
 | stock Qwen2.5-Coder-0.5B F32, upstream vs gemm fork (`scripts/parity_regression.py`, 200 prompts, 4 threads) | workstation | **155,134 / 155,134 positions bit-identical** (`runs/parity/regression-pp/summary.json`) |
 | student logits, row (`10a613c56`) vs gemm (`5920ed90d`), 200 prompts, Gate 0 settings, 8 threads (`scripts/logits_hash.py`) | workstation, AVX2 | **200 / 200 prompts bit-identical (155,134 positions)**; wall 737 s (row) vs 435 s (gemm) |
-| student logits, row vs gemm on the laptop (AVX512-VNNI), 200 prompts, 4 threads | laptop | **not done**: stopped at wrap-up (05:20 EST) during the row build's pass, 130/200 prompts hashed; the gemm pass never ran |
+| student logits, row vs gemm on the laptop (AVX512-VNNI), 200 prompts, 4 threads | laptop | **pending, laptop offline 2026-12-23** (the row pass was stopped at 130/200 prompts at 05:20 EST; no hashes JSON was written; the gemm pass never ran) |
 
 ## Deviations from protocol
 
-- The laptop logits comparison (exactness item 2, laptop half) was **not completed**. The row pass was stopped at
-  130/200 prompts when the session ended, so there is no laptop row-vs-gemm logits comparison yet. On the AVX512-VNNI
-  kernel, exactness so far rests on the unit test (20/20, including every GEMM row against the `vec_dot` row
-  bit for bit). To finish it: run `runs/kernel2/laptop_hash.sh` on the laptop with the `e17.out` wait removed.
-- The optional E02 replay (`runs/kernel2/laptop_replay.sh`) and the tg-only follow-up (`runs/kernel2/laptop_tgcheck.sh`)
-  were queued and then cancelled before they started. Nothing is left running on the laptop.
+- **Pending, laptop offline 2026-12-23:** the laptop half of the logits comparison (exactness item 2). The row pass was
+  stopped at 130/200 prompts at 05:20 EST and never wrote its JSON, so the AVX512-VNNI kernel has no whole-model logits
+  comparison yet. Its exactness rests on the unit test (20/20 on the final laptop build, including every GEMM row
+  against the `vec_dot` row bit for bit). The AVX2 kernel has the full 200-prompt comparison. To finish: run
+  `runs/kernel2/laptop_hash.sh` on the laptop with the `e17.out` wait line removed.
+- **Pending, laptop offline 2026-12-23:** the optional E02 replay (`runs/kernel2/laptop_replay.sh`) and the tg-only
+  follow-up (`runs/kernel2/laptop_tgcheck.sh`). Both were queued and cancelled before they started.
+- **Laptop state at the end:** every job was killed by PID at 05:20 EST, and a check right after showed no llama or
+  `laptop_*` processes, so the `flock` holders were gone and `~/tercel/laptop.lock` was free. The laptop went offline
+  before a second check and the pull of `~/tercel/runs/kernel2/` (ssh timed out). Copied earlier: the whole bench
+  directory `e17/` (JSONL, `.err`, `env.tsv`, `builds.txt`, `models.sha256check`). Not copied (they stay on the laptop):
+  the unit-test output (printed, "20 checks passed", recorded here and in the work log), the partial row-hash log,
+  the development profiles `prof-*` and the quick benches `quick-*` (their numbers are in the work log).
 - Added after the protocol: the laptop memory cap went from 3 to 4 GB before the run, and the per-invocation load
   gate became a per-round gate with 60 s gaps between invocations (both written into the protocol before the
   measurements began).

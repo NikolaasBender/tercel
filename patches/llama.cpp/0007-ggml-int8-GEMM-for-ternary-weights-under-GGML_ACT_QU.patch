@@ -1,0 +1,813 @@
+From 5920ed90d6fd5f8c1cd4ca76cada2eeb961bfe58 Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Wed, 23 Dec 2026 04:25:57 -0500
+Subject: [PATCH] ggml : int8 GEMM for ternary weights under
+ GGML_ACT_QUANT_INT8_PER_ROW (prompt batches, x86)
+
+With GGML_ACT_QUANT_INT8_PER_ROW every product of a ternary-v1 weight (TQ2_0/Q2_0 codes, block scales 1,
+all-zero blocks 0) is an exact integer sum, but the CPU computed it one vec_dot at a time, unpacking the
+2-bit weights again for every src1 row. For 4 or more src1 rows the mul_mat now takes a GEMM
+(ggml-cpu/act-i8-gemm.c):
+
+- src1 rows are quantized (same codes and row scale, vectorized) into plain int8 codes plus their sum;
+- each thread unpacks a panel of 32 weight rows once into unsigned codes c = w + 1, transposed so that
+  one vector holds 4 consecutive k of 16 (zmm) or 8 (ymm) rows;
+- the tile multiplies the panel by 8 (AVX512-VNNI vpdpbusd) or 4 (AVX2 pmaddubsw/pmaddwd, or AVX-VNNI)
+  src1 rows with the 4 codes of each row broadcast, then subtracts the code sum: acc - sum(q) =
+  sum(w * q), the same int32 the vec_dot kernels return exactly;
+- the epilogue applies a single tensor scale and the row scale in the order of the scale pass.
+
+So the results are bit-identical to the vec_dot path. A block scale outside {0, 1} is detected while
+packing; the whole matmul is then recomputed on the vec_dot path. Other architectures, fewer than 4
+rows (token generation) and non-ternary types are unchanged.
+
+i7-1185G7, 4 threads, 0.5B ternary student: pp512 318 -> 1361 tok/s, tg128 unchanged.
+---
+ ggml/src/ggml-cpu/CMakeLists.txt |   2 +
+ ggml/src/ggml-cpu/act-i8-gemm.c  | 508 +++++++++++++++++++++++++++++++
+ ggml/src/ggml-cpu/act-i8-gemm.h  |  61 ++++
+ ggml/src/ggml-cpu/ggml-cpu.c     | 133 +++++++-
+ 4 files changed, 702 insertions(+), 2 deletions(-)
+ create mode 100644 ggml/src/ggml-cpu/act-i8-gemm.c
+ create mode 100644 ggml/src/ggml-cpu/act-i8-gemm.h
+
+diff --git a/ggml/src/ggml-cpu/CMakeLists.txt b/ggml/src/ggml-cpu/CMakeLists.txt
+index 24f11e8fb..db0da5d62 100644
+--- a/ggml/src/ggml-cpu/CMakeLists.txt
++++ b/ggml/src/ggml-cpu/CMakeLists.txt
+@@ -35,6 +35,8 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+         ggml-cpu/hbm.h
+         ggml-cpu/quants.c
+         ggml-cpu/quants.h
++        ggml-cpu/act-i8-gemm.c
++        ggml-cpu/act-i8-gemm.h
+         ggml-cpu/traits.cpp
+         ggml-cpu/traits.h
+         ggml-cpu/amx/amx.cpp
+diff --git a/ggml/src/ggml-cpu/act-i8-gemm.c b/ggml/src/ggml-cpu/act-i8-gemm.c
+new file mode 100644
+index 000000000..8b867ebc5
+--- /dev/null
++++ b/ggml/src/ggml-cpu/act-i8-gemm.c
+@@ -0,0 +1,508 @@
++// Prompt-batch GEMM for GGML_ACT_QUANT_INT8_PER_ROW with ternary weights; see act-i8-gemm.h
++
++#define GGML_COMMON_DECL_C
++#include "ggml-common.h"
++
++#include "act-i8-gemm.h"
++
++#include <math.h>
++#include <string.h>
++
++#if defined(__AVX2__)
++#include <immintrin.h>
++#endif
++
++#define ROWS GGML_ACT_I8_GEMM_ROWS
++
++bool ggml_act_i8_gemm_applies(enum ggml_type type, int64_t n_tok) {
++#if defined(__AVX2__)
++    return (type == GGML_TYPE_TQ2_0 || type == GGML_TYPE_Q2_0) && n_tok >= GGML_ACT_I8_GEMM_MIN_TOK;
++#else
++    (void) type;
++    (void) n_tok;
++    return false;
++#endif
++}
++
++size_t ggml_act_i8_gemm_panel_size(int64_t ne00) {
++    return (size_t) ROWS * (size_t) ne00;
++}
++
++// block scale 0 (either sign) or 1: the only scales for which the integer sum is the vec_dot result
++static inline bool scale_ok(ggml_half d) {
++    return (d & 0x7fff) == 0 || d == 0x3c00;
++}
++
++static inline bool scale_zero(ggml_half d) {
++    return (d & 0x7fff) == 0;
++}
++
++#define ZERO4 0x01010101u // four codes c = 1 (w = 0)
++
++static inline int32_t load_i32(const int8_t * p) {
++    int32_t v;
++    memcpy(&v, p, sizeof(v));
++    return v;
++}
++
++// Unpacking. Q2_0: element e of a block is bits 2*(e%4) of qs[e/4], so byte j holds the codes of group j.
++// TQ2_0: element 128*h + 32*l + m of a block is bits 2*l of qs[32*h + m], so group 32*h + 8*l + m4 is the dword at
++// qs + 32*h + 4*m4 shifted right by 2*l (the mask drops the bits shifted in from the next byte).
++// The SIMD packs build a row's dwords for a block of consecutive groups in one register, then transpose rows into
++// the panel's group-major layout in registers, so every store writes a whole 64- or 32-byte piece of a group.
++
++#if defined(__AVX512F__)
++
++// groups 16*j .. 16*j + 15 of one row
++static inline __m512i act_i8_row16(enum ggml_type type, const char * row, int64_t j, bool * ok) {
++    const __m512i m3 = _mm512_set1_epi32(0x03030303);
++    if (type == GGML_TYPE_Q2_0) {
++        const block_q2_0 * x = (const block_q2_0 *) row + j; // a block is 16 groups
++        *ok = *ok && scale_ok(x->d);
++        if (scale_zero(x->d)) {
++            return _mm512_set1_epi32(ZERO4);
++        }
++        const __m512i v = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *) x->qs));
++        return _mm512_and_si512(_mm512_or_si512(_mm512_or_si512(v, _mm512_slli_epi32(v, 6)),
++                                                _mm512_or_si512(_mm512_slli_epi32(v, 12), _mm512_slli_epi32(v, 18))), m3);
++    }
++    const block_tq2_0 * x = (const block_tq2_0 *) row + j/4; // a block is 64 groups
++    *ok = *ok && scale_ok(x->d);
++    if (scale_zero(x->d)) {
++        return _mm512_set1_epi32(ZERO4);
++    }
++    const int h = (int) (j % 4) / 2;
++    const int l = 2*(int) (j % 2); // groups 32*h + 8*l + (0..7), then l + 1
++    const __m512i y = _mm512_broadcast_i64x4(_mm256_loadu_si256((const __m256i *) (x->qs + 32*h)));
++    const __m512i c = _mm512_inserti64x4(_mm512_set1_epi32(2*l), _mm256_set1_epi32(2*l + 2), 1);
++    return _mm512_and_si512(_mm512_srlv_epi32(y, c), m3);
++}
++
++// r[i] = row i, dword c  ->  r[c] = dword c of rows 0..15
++static inline void act_i8_transpose16(__m512i r[16]) {
++    __m512i t[16];
++    for (int a = 0; a < 8; ++a) {
++        t[2*a + 0] = _mm512_unpacklo_epi32(r[2*a], r[2*a + 1]);
++        t[2*a + 1] = _mm512_unpackhi_epi32(r[2*a], r[2*a + 1]);
++    }
++    __m512i u[16]; // u[4*b + p], lane l: rows 4b .. 4b + 3 at column 4l + p
++    for (int b = 0; b < 4; ++b) {
++        u[4*b + 0] = _mm512_unpacklo_epi64(t[4*b + 0], t[4*b + 2]);
++        u[4*b + 1] = _mm512_unpackhi_epi64(t[4*b + 0], t[4*b + 2]);
++        u[4*b + 2] = _mm512_unpacklo_epi64(t[4*b + 1], t[4*b + 3]);
++        u[4*b + 3] = _mm512_unpackhi_epi64(t[4*b + 1], t[4*b + 3]);
++    }
++    for (int p = 0; p < 4; ++p) { // 4x4 transpose of 128-bit lanes
++        const __m512i v0 = _mm512_shuffle_i32x4(u[p],     u[4 + p],  0x44);
++        const __m512i v1 = _mm512_shuffle_i32x4(u[p],     u[4 + p],  0xEE);
++        const __m512i v2 = _mm512_shuffle_i32x4(u[8 + p], u[12 + p], 0x44);
++        const __m512i v3 = _mm512_shuffle_i32x4(u[8 + p], u[12 + p], 0xEE);
++        r[0 + p]  = _mm512_shuffle_i32x4(v0, v2, 0x88);
++        r[4 + p]  = _mm512_shuffle_i32x4(v0, v2, 0xDD);
++        r[8 + p]  = _mm512_shuffle_i32x4(v1, v3, 0x88);
++        r[12 + p] = _mm512_shuffle_i32x4(v1, v3, 0xDD);
++    }
++}
++
++bool ggml_act_i8_gemm_pack(enum ggml_type type, const void * src0, size_t nb01, int64_t ne00, int64_t nr, uint8_t * panel) {
++    bool ok = true;
++    for (int64_t j = 0; j < ne00/64; ++j) {
++        for (int rh = 0; rh < 2; ++rh) {
++            __m512i r[16];
++            for (int i = 0; i < 16; ++i) {
++                const int64_t ir = 16*rh + i;
++                r[i] = ir < nr ? act_i8_row16(type, (const char *) src0 + ir*nb01, j, &ok) : _mm512_set1_epi32(ZERO4);
++            }
++            act_i8_transpose16(r);
++            for (int c = 0; c < 16; ++c) {
++                _mm512_storeu_si512((void *) (panel + (16*j + c)*4*ROWS + 64*rh), r[c]);
++            }
++        }
++    }
++    return ok;
++}
++
++#elif defined(__AVX2__)
++
++// groups 8*j .. 8*j + 7 of one row
++static inline __m256i act_i8_row8(enum ggml_type type, const char * row, int64_t j, bool * ok) {
++    const __m256i m3 = _mm256_set1_epi32(0x03030303);
++    if (type == GGML_TYPE_Q2_0) {
++        const block_q2_0 * x = (const block_q2_0 *) row + j/2;
++        *ok = *ok && scale_ok(x->d);
++        if (scale_zero(x->d)) {
++            return _mm256_set1_epi32(ZERO4);
++        }
++        const __m256i v = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *) (x->qs + 8*(j % 2))));
++        return _mm256_and_si256(_mm256_or_si256(_mm256_or_si256(v, _mm256_slli_epi32(v, 6)),
++                                                _mm256_or_si256(_mm256_slli_epi32(v, 12), _mm256_slli_epi32(v, 18))), m3);
++    }
++    const block_tq2_0 * x = (const block_tq2_0 *) row + j/8;
++    *ok = *ok && scale_ok(x->d);
++    if (scale_zero(x->d)) {
++        return _mm256_set1_epi32(ZERO4);
++    }
++    const int h = (int) (j % 8) / 4;
++    const int l = (int) (j % 4);
++    const __m256i y = _mm256_loadu_si256((const __m256i *) (x->qs + 32*h));
++    return _mm256_and_si256(_mm256_srlv_epi32(y, _mm256_set1_epi32(2*l)), m3);
++}
++
++// r[i] = row i, dword c  ->  r[c] = dword c of rows 0..7
++static inline void act_i8_transpose8(__m256i r[8]) {
++    __m256i t[8];
++    for (int a = 0; a < 4; ++a) {
++        t[2*a + 0] = _mm256_unpacklo_epi32(r[2*a], r[2*a + 1]);
++        t[2*a + 1] = _mm256_unpackhi_epi32(r[2*a], r[2*a + 1]);
++    }
++    __m256i u[8]; // u[4*b + p], lane l: rows 4b .. 4b + 3 at column 4l + p
++    for (int b = 0; b < 2; ++b) {
++        u[4*b + 0] = _mm256_unpacklo_epi64(t[4*b + 0], t[4*b + 2]);
++        u[4*b + 1] = _mm256_unpackhi_epi64(t[4*b + 0], t[4*b + 2]);
++        u[4*b + 2] = _mm256_unpacklo_epi64(t[4*b + 1], t[4*b + 3]);
++        u[4*b + 3] = _mm256_unpackhi_epi64(t[4*b + 1], t[4*b + 3]);
++    }
++    for (int p = 0; p < 4; ++p) {
++        r[p]     = _mm256_permute2x128_si256(u[p], u[4 + p], 0x20);
++        r[4 + p] = _mm256_permute2x128_si256(u[p], u[4 + p], 0x31);
++    }
++}
++
++bool ggml_act_i8_gemm_pack(enum ggml_type type, const void * src0, size_t nb01, int64_t ne00, int64_t nr, uint8_t * panel) {
++    bool ok = true;
++    for (int64_t j = 0; j < ne00/32; ++j) {
++        for (int rq = 0; rq < 4; ++rq) {
++            __m256i r[8];
++            for (int i = 0; i < 8; ++i) {
++                const int64_t ir = 8*rq + i;
++                r[i] = ir < nr ? act_i8_row8(type, (const char *) src0 + ir*nb01, j, &ok) : _mm256_set1_epi32(ZERO4);
++            }
++            act_i8_transpose8(r);
++            for (int c = 0; c < 8; ++c) {
++                _mm256_storeu_si256((__m256i *) (panel + (8*j + c)*4*ROWS + 32*rq), r[c]);
++            }
++        }
++    }
++    return ok;
++}
++
++#else
++
++// not reached (ggml_act_i8_gemm_applies is false without AVX2); scalar definition for completeness
++bool ggml_act_i8_gemm_pack(enum ggml_type type, const void * src0, size_t nb01, int64_t ne00, int64_t nr, uint8_t * panel) {
++    uint32_t * out = (uint32_t *) panel; // dword (g, i) at g*ROWS + i
++    bool ok = true;
++    for (int64_t i = 0; i < ROWS; ++i) {
++        const char * row = (const char *) src0 + i*nb01;
++        for (int64_t g = 0; g < ne00/4; ++g) {
++            uint32_t v = ZERO4;
++            if (i < nr && type == GGML_TYPE_Q2_0) {
++                const block_q2_0 * x = (const block_q2_0 *) row + g/16;
++                ok = ok && scale_ok(x->d);
++                const uint32_t q = x->qs[g % 16];
++                v = scale_zero(x->d) ? ZERO4 : (q | q << 6 | q << 12 | q << 18) & 0x03030303u;
++            } else if (i < nr) {
++                const block_tq2_0 * x = (const block_tq2_0 *) row + g/64;
++                ok = ok && scale_ok(x->d);
++                const int h = (int) (g % 64)/32, l = (int) (g % 32)/8, m4 = (int) g % 8;
++                uint32_t q;
++                memcpy(&q, x->qs + 32*h + 4*m4, sizeof(q));
++                v = scale_zero(x->d) ? ZERO4 : (q >> (2*l)) & 0x03030303u;
++            }
++            out[g*ROWS + i] = v;
++        }
++    }
++    return ok;
++}
++
++#endif
++
++// Activations: training's per-row quantizer (quantize_row_i8_per_row in quants.c), vectorized. The row max is exact
++// in any order; max(|x|, m) keeps m for a NaN like the scalar a > g ? a : g; the scale is the same scalar expression;
++// codes round halves to even (the default MXCSR mode) and clamp to [-128, 127] before the conversion.
++
++#if defined(__AVX512F__)
++
++float ggml_act_i8_quantize_row(const float * x, int8_t * q, int64_t k) {
++    const __m512 absmask = _mm512_castsi512_ps(_mm512_set1_epi32(0x7fffffff));
++    __m512 m = _mm512_setzero_ps();
++    for (int64_t j = 0; j < k; j += 16) {
++        m = _mm512_max_ps(_mm512_and_ps(_mm512_loadu_ps(x + j), absmask), m);
++    }
++    float g = _mm512_reduce_max_ps(m);
++    g = g > 1e-5f ? g : 1e-5f;
++    const float s = (1.0f / g) * 127.0f;
++
++    const __m512 vs = _mm512_set1_ps(s);
++    const __m512 lo = _mm512_set1_ps(-128.0f);
++    const __m512 hi = _mm512_set1_ps(127.0f);
++    __m512i sum = _mm512_setzero_si512();
++    for (int64_t j = 0; j < k; j += 16) {
++        __m512 v = _mm512_roundscale_ps(_mm512_mul_ps(_mm512_loadu_ps(x + j), vs), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
++        v = _mm512_min_ps(_mm512_max_ps(v, lo), hi);
++        const __m512i c = _mm512_cvtps_epi32(v);
++        sum = _mm512_add_epi32(sum, c);
++        _mm_storeu_si128((__m128i *) (q + j), _mm512_cvtepi32_epi8(c));
++    }
++    const int32_t isum = _mm512_reduce_add_epi32(sum);
++    memcpy(q + k, &isum, sizeof(isum));
++    return g / 127.0f;
++}
++
++#elif defined(__AVX2__)
++
++float ggml_act_i8_quantize_row(const float * x, int8_t * q, int64_t k) {
++    const __m256 absmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
++    __m256 m = _mm256_setzero_ps();
++    for (int64_t j = 0; j < k; j += 8) {
++        m = _mm256_max_ps(_mm256_and_ps(_mm256_loadu_ps(x + j), absmask), m);
++    }
++    __m128 m4 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps(m, 1));
++    m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
++    m4 = _mm_max_ss(m4, _mm_movehdup_ps(m4));
++    float g = _mm_cvtss_f32(m4);
++    g = g > 1e-5f ? g : 1e-5f;
++    const float s = (1.0f / g) * 127.0f;
++
++    const __m256 vs = _mm256_set1_ps(s);
++    const __m256 lo = _mm256_set1_ps(-128.0f);
++    const __m256 hi = _mm256_set1_ps(127.0f);
++    const __m256i perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
++    __m256i sum = _mm256_setzero_si256();
++    for (int64_t j = 0; j < k; j += 32) {
++        __m256i c[4];
++        for (int i = 0; i < 4; ++i) {
++            __m256 v = _mm256_round_ps(_mm256_mul_ps(_mm256_loadu_ps(x + j + 8*i), vs), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
++            v = _mm256_min_ps(_mm256_max_ps(v, lo), hi);
++            c[i] = _mm256_cvtps_epi32(v);
++            sum = _mm256_add_epi32(sum, c[i]);
++        }
++        // in-range values: the saturating packs are exact; they interleave 128-bit lanes, the permute restores order
++        const __m256i b = _mm256_packs_epi16(_mm256_packs_epi32(c[0], c[1]), _mm256_packs_epi32(c[2], c[3]));
++        _mm256_storeu_si256((__m256i *) (q + j), _mm256_permutevar8x32_epi32(b, perm));
++    }
++    __m128i s4 = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
++    s4 = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, _MM_SHUFFLE(1, 0, 3, 2)));
++    s4 = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, _MM_SHUFFLE(2, 3, 0, 1)));
++    const int32_t isum = _mm_cvtsi128_si32(s4);
++    memcpy(q + k, &isum, sizeof(isum));
++    return g / 127.0f;
++}
++
++#else
++
++// not reached (ggml_act_i8_gemm_applies is false without AVX2); scalar definition for completeness
++float ggml_act_i8_quantize_row(const float * x, int8_t * q, int64_t k) {
++    float g = 0.0f;
++    for (int64_t j = 0; j < k; ++j) {
++        const float a = fabsf(x[j]);
++        g = a > g ? a : g;
++    }
++    g = g > 1e-5f ? g : 1e-5f;
++    const float s = (1.0f / g) * 127.0f;
++    int32_t isum = 0;
++    for (int64_t j = 0; j < k; ++j) {
++        const float v = nearbyintf(x[j] * s);
++        q[j] = (int8_t) (v < -128.0f ? -128.0f : (v > 127.0f ? 127.0f : v));
++        isum += q[j];
++    }
++    memcpy(q + k, &isum, sizeof(isum));
++    return g / 127.0f;
++}
++
++#endif
++
++// The tiles below keep one named accumulator per (weight vector, src1 row): with arrays and a runtime-sized loop GCC
++// copied every accumulator once per step and spilled some to the stack.
++#define ACT_I8_T8(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
++#define ACT_I8_T4(X) X(0) X(1) X(2) X(3)
++#define ACT_I8_T1(X) X(0)
++
++#if defined(__AVX512F__) && defined(__AVX512VNNI__)
++
++// epilogue of one src1 row: rows 0..15 and 16..31 of the panel (masks for a short last panel)
++static inline void act_i8_store_avx512(__m512i a0, __m512i a1, const int8_t * qt, int64_t ne00,
++                                       const float * w_scale, const float * row_scale,
++                                       float * d, __mmask16 m0, __mmask16 m1) {
++    const __m512i s = _mm512_set1_epi32(load_i32(qt + ne00));
++    __m512 f0 = _mm512_cvtepi32_ps(_mm512_sub_epi32(a0, s));
++    __m512 f1 = _mm512_cvtepi32_ps(_mm512_sub_epi32(a1, s));
++    if (w_scale) {
++        f0 = _mm512_mul_ps(f0, _mm512_set1_ps(*w_scale));
++        f1 = _mm512_mul_ps(f1, _mm512_set1_ps(*w_scale));
++    }
++    if (row_scale) {
++        f0 = _mm512_mul_ps(f0, _mm512_set1_ps(*row_scale));
++        f1 = _mm512_mul_ps(f1, _mm512_set1_ps(*row_scale));
++    }
++    _mm512_mask_storeu_ps(d,      m0, f0);
++    _mm512_mask_storeu_ps(d + 16, m1, f1);
++}
++
++// acc += w (u8) . b (s8) in place: GCC's register allocator copies the accumulator of the intrinsic on every step
++// (the instruction's destination is also its first source), which costs a move per vpdpbusd
++#if defined(__GNUC__)
++#define ACT_I8_DPBUSD(acc, w, b) __asm__("vpdpbusd %2, %1, %0" : "+v"(acc) : "v"(w), "v"(b))
++#else
++#define ACT_I8_DPBUSD(acc, w, b) ((acc) = _mm512_dpbusd_epi32((acc), (w), (b)))
++#endif
++
++#define ACT_I8_DECL(t)  __m512i a0_##t = _mm512_setzero_si512(), a1_##t = _mm512_setzero_si512(); \
++                        const int8_t * q_##t = q + (t)*q_stride;
++#define ACT_I8_STEP(t)  { const __m512i b = _mm512_set1_epi32(load_i32(q_##t + 4*g)); \
++                          ACT_I8_DPBUSD(a0_##t, w0, b);                              \
++                          ACT_I8_DPBUSD(a1_##t, w1, b); }
++#define ACT_I8_EPI(t)   act_i8_store_avx512(a0_##t, a1_##t, q_##t, ne00, w_scale, row_scale ? row_scale + (t) : NULL, \
++                                            dst + (t)*dst_stride, m0, m1);
++
++// the panel's 32 rows (two zmm per group of 4 k) x T src1 rows
++#define ACT_I8_TILE(NAME, TLIST)                                                                                  \
++static void NAME(const uint8_t * panel, int64_t ne00, int64_t nr, const int8_t * q, size_t q_stride,             \
++                 const float * w_scale, const float * row_scale, float * dst, size_t dst_stride) {               \
++    TLIST(ACT_I8_DECL)                                                                                            \
++    const int64_t ng = ne00/4;                                                                                    \
++    for (int64_t g = 0; g < ng; ++g) {                                                                            \
++        const __m512i w0 = _mm512_loadu_si512((const void *) (panel + g*4*ROWS));                                 \
++        const __m512i w1 = _mm512_loadu_si512((const void *) (panel + g*4*ROWS + 64));                            \
++        TLIST(ACT_I8_STEP)                                                                                        \
++    }                                                                                                             \
++    const __mmask16 m0 = nr >= 16 ? (__mmask16) 0xffff : (__mmask16) ((1u << nr) - 1);                          \
++    const __mmask16 m1 = nr >= 32 ? (__mmask16) 0xffff : nr <= 16 ? (__mmask16) 0 : (__mmask16) ((1u << (nr - 16)) - 1); \
++    TLIST(ACT_I8_EPI)                                                                                             \
++}
++
++ACT_I8_TILE(act_i8_tile8, ACT_I8_T8)
++ACT_I8_TILE(act_i8_tile4, ACT_I8_T4)
++ACT_I8_TILE(act_i8_tile1, ACT_I8_T1)
++
++#elif defined(__AVX2__)
++
++// epilogue of one src1 row for 16 rows of the panel
++static inline void act_i8_store_avx2(__m256i a0, __m256i a1, const int8_t * qt, int64_t ne00,
++                                     const float * w_scale, const float * row_scale, float * d, int64_t nr) {
++    const __m256i s = _mm256_set1_epi32(load_i32(qt + ne00));
++    __m256 f0 = _mm256_cvtepi32_ps(_mm256_sub_epi32(a0, s));
++    __m256 f1 = _mm256_cvtepi32_ps(_mm256_sub_epi32(a1, s));
++    if (w_scale) {
++        f0 = _mm256_mul_ps(f0, _mm256_set1_ps(*w_scale));
++        f1 = _mm256_mul_ps(f1, _mm256_set1_ps(*w_scale));
++    }
++    if (row_scale) {
++        f0 = _mm256_mul_ps(f0, _mm256_set1_ps(*row_scale));
++        f1 = _mm256_mul_ps(f1, _mm256_set1_ps(*row_scale));
++    }
++    if (nr >= 16) {
++        _mm256_storeu_ps(d,     f0);
++        _mm256_storeu_ps(d + 8, f1);
++    } else {
++        float tmp[16];
++        _mm256_storeu_ps(tmp,     f0);
++        _mm256_storeu_ps(tmp + 8, f1);
++        memcpy(d, tmp, nr*sizeof(float));
++    }
++}
++
++#if defined(__AVXVNNI__)
++#define ACT_I8_DOT(acc, w, b) _mm256_dpbusd_avx_epi32(acc, w, b)
++#else
++// c in {0..3} times q in [-128, 127]: a pair sum is at most 768 in magnitude, no int16 saturation
++#define ACT_I8_DOT(acc, w, b) _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(w, b), _mm256_set1_epi16(1)))
++#endif
++
++#define ACT_I8_DECL(t)  __m256i a0_##t = _mm256_setzero_si256(), a1_##t = _mm256_setzero_si256(); \
++                        const int8_t * q_##t = q + (t)*q_stride;
++#define ACT_I8_STEP(t)  { const __m256i b = _mm256_set1_epi32(load_i32(q_##t + 4*g)); \
++                          a0_##t = ACT_I8_DOT(a0_##t, w0, b);                        \
++                          a1_##t = ACT_I8_DOT(a1_##t, w1, b); }
++#define ACT_I8_EPI(t)   act_i8_store_avx2(a0_##t, a1_##t, q_##t, ne00, w_scale, row_scale ? row_scale + (t) : NULL, \
++                                          dst + (t)*dst_stride, nr);
++
++// 16 rows of the panel (two ymm at byte offset 64*half of each group) x T src1 rows
++#define ACT_I8_HALF(NAME, TLIST)                                                                                  \
++static void NAME(const uint8_t * panel, int64_t ne00, int64_t nr, const int8_t * q, size_t q_stride,             \
++                 const float * w_scale, const float * row_scale, float * dst, size_t dst_stride) {               \
++    TLIST(ACT_I8_DECL)                                                                                            \
++    const int64_t ng = ne00/4;                                                                                    \
++    for (int64_t g = 0; g < ng; ++g) {                                                                            \
++        const __m256i w0 = _mm256_loadu_si256((const __m256i *) (panel + g*4*ROWS));                              \
++        const __m256i w1 = _mm256_loadu_si256((const __m256i *) (panel + g*4*ROWS + 32));                         \
++        TLIST(ACT_I8_STEP)                                                                                        \
++    }                                                                                                             \
++    TLIST(ACT_I8_EPI)                                                                                             \
++}
++
++ACT_I8_HALF(act_i8_half4, ACT_I8_T4)
++ACT_I8_HALF(act_i8_half1, ACT_I8_T1)
++
++static void act_i8_tile_halves(void (*half)(const uint8_t *, int64_t, int64_t, const int8_t *, size_t, const float *,
++                                            const float *, float *, size_t),
++                               const uint8_t * panel, int64_t ne00, int64_t nr, const int8_t * q, size_t q_stride,
++                               const float * w_scale, const float * row_scale, float * dst, size_t dst_stride) {
++    half(panel, ne00, nr, q, q_stride, w_scale, row_scale, dst, dst_stride);
++    if (nr > 16) {
++        half(panel + 64, ne00, nr - 16, q, q_stride, w_scale, row_scale, dst + 16, dst_stride);
++    }
++}
++
++static void act_i8_tile4(const uint8_t * panel, int64_t ne00, int64_t nr, const int8_t * q, size_t q_stride,
++                         const float * w_scale, const float * row_scale, float * dst, size_t dst_stride) {
++    act_i8_tile_halves(act_i8_half4, panel, ne00, nr, q, q_stride, w_scale, row_scale, dst, dst_stride);
++}
++
++static void act_i8_tile1(const uint8_t * panel, int64_t ne00, int64_t nr, const int8_t * q, size_t q_stride,
++                         const float * w_scale, const float * row_scale, float * dst, size_t dst_stride) {
++    act_i8_tile_halves(act_i8_half1, panel, ne00, nr, q, q_stride, w_scale, row_scale, dst, dst_stride);
++}
++
++#endif
++
++#if defined(__AVX2__)
++
++void ggml_act_i8_gemm_panel(const uint8_t * panel, int64_t ne00, int64_t nr,
++                            const int8_t * q, size_t q_stride, int64_t n_tok,
++                            const float * w_scale, const float * row_scale,
++                            float * dst, size_t dst_stride) {
++    int64_t t0 = 0;
++#if defined(__AVX512F__) && defined(__AVX512VNNI__)
++    for (; t0 + 8 <= n_tok; t0 += 8) {
++        act_i8_tile8(panel, ne00, nr, q + t0*q_stride, q_stride, w_scale, row_scale ? row_scale + t0 : NULL,
++                     dst + t0*dst_stride, dst_stride);
++    }
++#endif
++    for (; t0 + 4 <= n_tok; t0 += 4) {
++        act_i8_tile4(panel, ne00, nr, q + t0*q_stride, q_stride, w_scale, row_scale ? row_scale + t0 : NULL,
++                     dst + t0*dst_stride, dst_stride);
++    }
++    for (; t0 < n_tok; t0 += 1) {
++        act_i8_tile1(panel, ne00, nr, q + t0*q_stride, q_stride, w_scale, row_scale ? row_scale + t0 : NULL,
++                     dst + t0*dst_stride, dst_stride);
++    }
++}
++
++#else
++
++// not reached (ggml_act_i8_gemm_applies is false without AVX2); scalar definition for completeness
++void ggml_act_i8_gemm_panel(const uint8_t * panel, int64_t ne00, int64_t nr,
++                            const int8_t * q, size_t q_stride, int64_t n_tok,
++                            const float * w_scale, const float * row_scale,
++                            float * dst, size_t dst_stride) {
++    for (int64_t t = 0; t < n_tok; ++t) {
++        const int8_t * qt = q + t*q_stride;
++        for (int64_t i = 0; i < nr; ++i) {
++            int32_t acc = 0;
++            for (int64_t k = 0; k < ne00; ++k) {
++                acc += panel[(k/4)*4*ROWS + 4*i + k%4] * qt[k];
++            }
++            float v = (float) (acc - load_i32(qt + ne00));
++            if (w_scale) {
++                v *= *w_scale;
++            }
++            if (row_scale) {
++                v *= row_scale[t];
++            }
++            dst[t*dst_stride + i] = v;
++        }
++    }
++}
++
++#endif
+diff --git a/ggml/src/ggml-cpu/act-i8-gemm.h b/ggml/src/ggml-cpu/act-i8-gemm.h
+new file mode 100644
+index 000000000..e1c4b900b
+--- /dev/null
++++ b/ggml/src/ggml-cpu/act-i8-gemm.h
+@@ -0,0 +1,61 @@
++#pragma once
++
++// Prompt-batch GEMM for GGML_ACT_QUANT_INT8_PER_ROW with ternary weights (TQ2_0, Q2_0) on x86 (AVX2, AVX-VNNI,
++// AVX512-VNNI).
++//
++// The per-row op makes every product an exact integer sum: src1 rows are int8 codes with one fp32 scale per row,
++// and a ternary-v1 weight is codes in {-1, 0, 1} with block scales 1 (all-zero blocks may carry 0). The vec_dot path
++// computes those sums one dot product at a time; this GEMM computes the same int32 sums for a panel of
++// GGML_ACT_I8_GEMM_ROWS weight rows against many src1 rows, so the weights are unpacked once per panel instead of
++// once per dot product, and the multiply-adds are vpdpbusd (or pmaddubsw + pmaddwd).
++//
++// Layouts:
++//   src1 row t (made by ggml_act_i8_quantize_row): ne00 int8 codes q, then the int32 sum of the codes
++//   panel: for each group g of 4 consecutive k, GGML_ACT_I8_GEMM_ROWS dwords, dword i = the 4 unsigned codes
++//          c = w + 1 in {0, 1, 2, 3} of row i at k = 4g .. 4g + 3 (all-zero rows past the end of src0 have c = 1)
++//   acc[t][i] = sum_k c[i][k] q[t][k] = sum_k w[i][k] q[t][k] + sum_k q[t][k], so the product is acc - sum(q)
++//
++// Exactness: with block scales in {0, 1} the vec_dot kernels return the same integer, exactly (every partial sum is
++// an integer far below 2^24), so the two paths agree bit for bit; the epilogue applies the tensor scale and the
++// row scale in the order of the scale pass (two fp32 multiplications). A block scale outside {0, 1} makes the pack
++// report failure, and the caller recomputes the whole matmul on the vec_dot path.
++
++#include "ggml.h"
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define GGML_ACT_I8_GEMM_ROWS    32 // weight rows per panel (two zmm / four ymm of int32 accumulators)
++// fewer src1 rows than this stay on the vec_dot path (laptop, i7-1185G7: with the GEMM, tg128 drops from 108.9 to
++// 85.9 tok/s, pp2 is unchanged and pp4 rises from 215 to 295 tok/s)
++#define GGML_ACT_I8_GEMM_MIN_TOK 4
++
++// true if the GEMM computes a src0 of this type against n_tok src1 rows on this build
++bool ggml_act_i8_gemm_applies(enum ggml_type type, int64_t n_tok);
++
++// one src1 row: training's per-row int8 codes (the codes of quantize_row_i8_per_row, k a multiple of 64) followed by
++// their int32 sum (unaligned) at q + k; returns the row scale g/127
++float ggml_act_i8_quantize_row(const float * x, int8_t * q, int64_t k);
++
++// bytes of one panel of K = ne00 (64-byte aligned by the caller)
++size_t ggml_act_i8_gemm_panel_size(int64_t ne00);
++
++// pack nr <= GGML_ACT_I8_GEMM_ROWS rows of src0 (row stride nb01, K = ne00) into the panel;
++// false if a block scale is neither 0 nor 1 (the panel is then not usable)
++bool ggml_act_i8_gemm_pack(enum ggml_type type, const void * src0, size_t nb01, int64_t ne00, int64_t nr, uint8_t * panel);
++
++// dst[t*dst_stride + i] = ((float) (sum_k w[i][k] q[t][k]) * w_scale) * row_scale[t] for t < n_tok, i < nr;
++// q holds src1 row t at q + t*q_stride; w_scale and row_scale may be NULL (no multiplication)
++void ggml_act_i8_gemm_panel(const uint8_t * panel, int64_t ne00, int64_t nr,
++                            const int8_t * q, size_t q_stride, int64_t n_tok,
++                            const float * w_scale, const float * row_scale,
++                            float * dst, size_t dst_stride);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index f8c9cae49..d1241ee7a 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -15,6 +15,7 @@
+ #include "ggml.h"
+ #include "common.h"
+ #include "tiled/tiled.h"
++#include "act-i8-gemm.h"
+ 
+ #if defined(_MSC_VER) || defined(__MINGW32__)
+ #include <malloc.h> // using malloc.h with MSC/MINGW
+@@ -1369,6 +1370,100 @@ static void ggml_compute_forward_mul_mat_scale(
+     }
+ }
+ 
++// GGML_ACT_QUANT_INT8_PER_ROW work buffer: src1 rows (src1_size bytes, padded to 64), the row scales (one float per
++// src1 row, padded to 64), then for the int8 GEMM a failure flag (64 bytes) and one 64-byte aligned weight panel per
++// thread (ggml_act_i8_gemm_wsize bytes in all)
++struct ggml_act_i8_gemm_ws {
++    atomic_int * fail;
++    uint8_t    * panels;
++    size_t       panel_size;
++};
++
++static size_t ggml_act_i8_gemm_wsize(int n_tasks, int64_t ne00) {
++    return 64 + 64 + (size_t) n_tasks*ggml_act_i8_gemm_panel_size(ne00);
++}
++
++static struct ggml_act_i8_gemm_ws ggml_act_i8_gemm_ws(void * wdata, size_t src1_size, int64_t nrows1, int64_t ne00) {
++    char * p = (char *) wdata + GGML_PAD(src1_size, 64) + GGML_PAD(nrows1*sizeof(float), 64);
++    struct ggml_act_i8_gemm_ws ws;
++    ws.fail       = (atomic_int *) p;
++    ws.panels     = (uint8_t *) GGML_PAD((uintptr_t) (p + 64), 64);
++    ws.panel_size = ggml_act_i8_gemm_panel_size(ne00);
++    return ws;
++}
++
++// the int8 GEMM over src1 rows already quantized into wdata (plain codes + sum); false if a weight block scale is
++// neither 0 nor 1, after which nothing in dst is valid and the caller recomputes it on the vec_dot path
++static bool ggml_compute_forward_mul_mat_act_i8_gemm(
++        const struct ggml_compute_params * params,
++              struct ggml_tensor * dst,
++        const float * row_scale,
++        const struct ggml_act_i8_gemm_ws * ws) {
++    const struct ggml_tensor * src0  = dst->src[0];
++    const struct ggml_tensor * src1  = dst->src[1];
++    const struct ggml_tensor * scale = dst->src[2];
++
++    GGML_TENSOR_BINARY_OP_LOCALS
++
++    const int ith = params->ith;
++    const int nth = params->nth;
++
++    // a single tensor scale is applied in the GEMM's epilogue, in the scale pass's order; anything else by the pass
++    const bool fuse = !scale || ggml_nelements(scale) == 1;
++
++    const size_t nbq1 = ggml_row_size(type_traits_cpu[src0->type].vec_dot_type, ne10);
++
++    // chunks: panels of GGML_ACT_I8_GEMM_ROWS weight rows x blocks of src1 rows; split src1 only while there are
++    // fewer than 4 chunks per thread, because every chunk unpacks its panel
++    const int64_t np = (ne01 + GGML_ACT_I8_GEMM_ROWS - 1)/GGML_ACT_I8_GEMM_ROWS;
++    int64_t nt = 1;
++    while (np*nt < 4*nth && (ne11 + 2*nt - 1)/(2*nt) >= 32) {
++        nt *= 2;
++    }
++    const int64_t tb = GGML_PAD((ne11 + nt - 1)/nt, 8);
++    nt = (ne11 + tb - 1)/tb;
++
++    uint8_t * panel  = ws->panels + (size_t) ith*ws->panel_size;
++    int64_t   packed = -1;
++    bool      ok     = true;
++
++    int64_t current_chunk = ith;
++    while (current_chunk < np*nt) {
++        const int64_t ip = current_chunk / nt;
++        const int64_t it = current_chunk % nt;
++        const int64_t r0 = ip*GGML_ACT_I8_GEMM_ROWS;
++        const int64_t nr = MIN(GGML_ACT_I8_GEMM_ROWS, ne01 - r0);
++        if (ip != packed) {
++            ok     = ggml_act_i8_gemm_pack(src0->type, (const char *) src0->data + r0*nb01, nb01, ne00, nr, panel);
++            packed = ip;
++            if (!ok) {
++                atomic_store_explicit(ws->fail, 1, memory_order_relaxed);
++            }
++        }
++        if (ok) {
++            const int64_t t0 = it*tb;
++            const int64_t t1 = MIN(t0 + tb, ne11);
++            ggml_act_i8_gemm_panel(panel, ne00, nr, (const int8_t *) params->wdata + t0*nbq1, nbq1, t1 - t0,
++                                   fuse && scale ? (const float *) scale->data : NULL, fuse ? row_scale + t0 : NULL,
++                                   (float *) ((char *) dst->data + t0*nb1) + r0, nb1/sizeof(float));
++        }
++        if (nth >= np*nt) {
++            break;
++        }
++        current_chunk = atomic_fetch_add_explicit(&params->threadpool->current_chunk, 1, memory_order_relaxed);
++    }
++
++    ggml_barrier(params->threadpool);
++
++    if (atomic_load_explicit(ws->fail, memory_order_relaxed)) {
++        return false;
++    }
++    if (!fuse) {
++        ggml_compute_forward_mul_mat_scale(params, dst, row_scale);
++    }
++    return true;
++}
++
+ void ggml_compute_forward_mul_mat(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst) {
+@@ -1458,6 +1553,14 @@ UseGgmlGemm1:;
+         ? (float *) ((char *) params->wdata + GGML_PAD(ggml_row_size(vec_dot_type, ggml_nelements(src1)), 64))
+         : NULL;
+ 
++    // prompt batches of ternary weights take the int8 GEMM (act-i8-gemm.h): src1 rows are then plain codes + code sum
++    const bool act_i8_gemm = act_i8_row && !params->use_ref && ne12 == 1 && ne13 == 1 &&
++                             ggml_act_i8_gemm_applies(src0->type, ne11);
++    struct ggml_act_i8_gemm_ws gemm_ws;
++    if (act_i8_gemm) {
++        gemm_ws = ggml_act_i8_gemm_ws(params->wdata, ggml_row_size(vec_dot_type, ggml_nelements(src1)), ggml_nrows(src1), ne00);
++    }
++
+     if (act_i8_row) {
+         // whole rows per thread: each row needs its own absmax
+         GGML_ASSERT(src1->type == GGML_TYPE_F32);
+@@ -1467,8 +1570,11 @@ UseGgmlGemm1:;
+             const int64_t i11 = ir % ne11;
+             const int64_t i12 = (ir / ne11) % ne12;
+             const int64_t i13 = ir / (ne11*ne12);
+-            row_scale[ir] = quantize_row_i8_per_row((const float *) ((const char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11),
+-                                                    (char *) params->wdata + ir*nbw1, ne10, vec_dot_type);
++            const float * x = (const float *) ((const char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11);
++            char        * y = (char *) params->wdata + ir*nbw1;
++            // a plain row (ne10 codes + their int32 sum) fits in the Q8_0/Q8_K row it replaces (ne10 >= 64)
++            row_scale[ir] = act_i8_gemm ? ggml_act_i8_quantize_row(x, (int8_t *) y, ne10)
++                                        : quantize_row_i8_per_row(x, y, ne10, vec_dot_type);
+         }
+     } else if (src1->type != vec_dot_type) {
+         char * wdata = params->wdata;
+@@ -1522,10 +1628,29 @@ UseGgmlGemm1:;
+     if (ith == 0) {
+         // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
+         atomic_store_explicit(&params->threadpool->current_chunk, nth, memory_order_relaxed);
++        if (act_i8_gemm) {
++            atomic_store_explicit(gemm_ws.fail, 0, memory_order_relaxed);
++        }
+     }
+ 
+     ggml_barrier(params->threadpool);
+ 
++    if (act_i8_gemm) {
++        if (ggml_compute_forward_mul_mat_act_i8_gemm(params, dst, row_scale, &gemm_ws)) {
++            return;
++        }
++        // a block scale outside {0, 1}: the whole product goes to the vec_dot path, src1 requantized into blocks
++        const size_t nbw1 = ggml_row_size(vec_dot_type, ne10);
++        for (int64_t ir = ith; ir < ne11; ir += nth) {
++            row_scale[ir] = quantize_row_i8_per_row((const float *) ((const char *) src1->data + ir*nb11),
++                                                    (char *) params->wdata + ir*nbw1, ne10, vec_dot_type);
++        }
++        if (ith == 0) {
++            atomic_store_explicit(&params->threadpool->current_chunk, nth, memory_order_relaxed);
++        }
++        ggml_barrier(params->threadpool);
++    }
++
+ #if GGML_USE_LLAMAFILE
+     if (!params->use_ref && src1->type != vec_dot_type && !act_i8_row) {
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+@@ -3124,6 +3249,10 @@ struct ggml_cplan ggml_graph_plan(
+                         if (ggml_mul_mat_get_act_quant(node) == GGML_ACT_QUANT_INT8_PER_ROW) {
+                             // src1 row scales (the op never takes the tiled path)
+                             cur += ggml_nrows(node->src[1])*sizeof(float);
++                            if (ggml_act_i8_gemm_applies(node->src[0]->type, node->src[1]->ne[1])) {
++                                // the int8 GEMM's flag and per-thread weight panels (see ggml_act_i8_gemm_ws)
++                                cur = GGML_PAD(cur, 64) + ggml_act_i8_gemm_wsize(n_tasks, node->src[0]->ne[0]);
++                            }
+                         }
+                         cur += ggml_tiled_wdata_size(n_tasks, node);
+                     } break;
+-- 
+2.48.1
+

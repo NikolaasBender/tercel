@@ -1,0 +1,26 @@
+# E05 teacher LR sweep (docs/experiments/E05-teacher-lr-sweep.md). Only lr differs between the three files.
+# uv run python -m tercel.train.finetune configs/train_e05_lr5e-5.toml   (driver: src/tercel/train/e05.sh)
+[run]
+name = "e05-lr5e-5"
+out_dir = "runs/teacher/e05-lr5e-5"
+model = "Qwen/Qwen2.5-Coder-0.5B"
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "data/shards/teacher"
+val_split = "data/shards/val"
+seed = 0
+lr = 5e-5
+min_lr_ratio = 0.1
+warmup_steps = 100
+total_tokens = 50_000_000
+micro_batch = 1
+grad_accum = 8
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+ckpt_every_tokens = 50_000_000
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "flex_attention"
+chunk = 1024
