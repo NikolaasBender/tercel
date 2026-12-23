@@ -1,0 +1,187 @@
+From 10a613c569f886412436c4470e75867f3ff9dd46 Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Tue, 22 Dec 2026 23:25:24 -0500
+Subject: [PATCH 6/6] llama : qwen2 ternary linears quantize their int8
+ activations in the CPU matmul
+
+With qwen2.activation_int8_per_token, a ternary linear (TQ1_0, TQ2_0, Q2_0, PTQ1_0) whose weight
+is in host memory now gets GGML_ACT_QUANT_INT8_PER_ROW and the raw input, instead of the
+in-graph fake quantization followed by ggml's own per-block requantization: the per-token int8
+codes reach the integer dot product unchanged, exactly as in training. Other weights (GPU, F32
+or other types) keep the in-graph fake quantization, which now evaluates 127/g as
+reciprocal(g) * 127 like torch does. Models without the key are unchanged.
+---
+ src/llama-graph.cpp  |  3 +++
+ src/llama-graph.h    |  3 +++
+ src/models/qwen2.cpp | 62 +++++++++++++++++++++++++++++++++++---------
+ 3 files changed, 56 insertions(+), 12 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 0605fadff..751eb831b 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1922,6 +1922,9 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+     // a Hadamard-folded weight reads the transformed input; a LoRA delta lives in the primal basis and reads `cur`
+     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
+     ggml_tensor * res = ggml_mul_mat_ext(ctx0, w, cur_mm, get_weight_scale(w), get_input_scale(w));
++    if (mm_act_quant != GGML_ACT_QUANT_NONE) {
++        ggml_mul_mat_set_act_quant(res, mm_act_quant);
++    }
+ 
+     if (w->type == GGML_TYPE_NVFP4) {
+         ggml_prec_set_acc(res, GGML_PREC_BF16);
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 57222686f..4b2a59bb3 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1199,6 +1199,9 @@ struct llm_graph_context {
+     ggml_context * ctx0 = nullptr;
+     ggml_cgraph  * gf   = nullptr;
+ 
++    // src1 quantization given to the matmuls that build_lora_mm creates (set by a model graph around them)
++    ggml_act_quant mm_act_quant = GGML_ACT_QUANT_NONE;
++
+     llm_graph_context(const llm_graph_params & params);
+     virtual ~llm_graph_context() = default;
+ 
+diff --git a/src/models/qwen2.cpp b/src/models/qwen2.cpp
+index 133cdb8d2..2a5a6062a 100644
+--- a/src/models/qwen2.cpp
++++ b/src/models/qwen2.cpp
+@@ -2,20 +2,44 @@
+ 
+ #include <cfloat>
+ 
+-// BitNet b1.58 activation fake quantization, per token (row), exactly as in training:
++// BitNet b1.58 activation fake quantization, per token (row), as in training (tercel act_quant_int8):
+ //   g = max(max_j |x_j|, 1e-5),  x_q = clamp(round(x * (127 / g)), -128, 127) * (g / 127)
+-// (ggml_round rounds halves away from zero, torch.round to even; they differ only on exact .5 ties)
++// torch evaluates `127.0 / g` as reciprocal(g) * 127, so the graph does the same. ggml_round rounds halves away from
++// zero, torch.round to even; they differ only on exact .5 ties.
+ static ggml_tensor * build_act_int8_per_token(ggml_context * ctx, ggml_tensor * x) {
+     x = ggml_cont(ctx, x);
+     const int64_t n = x->ne[0];
+     ggml_tensor * g = ggml_pool_1d(ctx, ggml_abs(ctx, x), GGML_OP_POOL_MAX, n, n, 0); // [1, n_tokens]
+     g = ggml_clamp(ctx, g, 1e-5f, FLT_MAX);
+-    ggml_tensor * c = ggml_scale_bias(ctx, g, 0.0f, 127.0f); // 127, broadcastable like g
+-    ggml_tensor * q = ggml_mul(ctx, x, ggml_div(ctx, c, g));
++    ggml_tensor * one = ggml_scale_bias(ctx, g, 0.0f, 1.0f);   // 1, broadcastable like g
++    ggml_tensor * c   = ggml_scale_bias(ctx, g, 0.0f, 127.0f); // 127
++    ggml_tensor * q = ggml_mul(ctx, x, ggml_scale(ctx, ggml_div(ctx, one, g), 127.0f));
+     q = ggml_clamp(ctx, ggml_round(ctx, q), -128.0f, 127.0f);
+     return ggml_mul(ctx, q, ggml_div(ctx, g, c));
+ }
+ 
++// Where the per-token int8 quantization of a ternary linear's input happens: a matmul on the CPU backend does it
++// itself (GGML_ACT_QUANT_INT8_PER_ROW: the int8 codes go unchanged into the integer dot product, as in training),
++// any other matmul reads the input fake-quantized by build_act_int8_per_token and requantizes it in its own blocks.
++// A weight in host memory is computed on the CPU backend (the act quant keeps the op from being offloaded).
++static bool act_int8_in_mul_mat(std::initializer_list<const ggml_tensor *> ws) {
++    for (const ggml_tensor * w : ws) {
++        switch (w->type) {
++            case GGML_TYPE_TQ1_0:
++            case GGML_TYPE_TQ2_0:
++            case GGML_TYPE_Q2_0:
++            case GGML_TYPE_PTQ1_0:
++                break;
++            default:
++                return false;
++        }
++        if (w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ void llama_model_qwen2::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
+     ml.get_key(LLM_KV_ACTIVATION_INT8_PER_TOKEN,   hparams.act_int8_per_token, false);
+@@ -95,6 +119,18 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
++    // per-token int8 inputs of the ternary linears (see act_int8_in_mul_mat): returns the input to give the matmuls
++    // and sets mm_act_quant for them (reset to GGML_ACT_QUANT_NONE after the group)
++    const auto act_int8_input = [&](ggml_tensor * x, std::initializer_list<const ggml_tensor *> ws, const char * name, int il) {
++        if (act_int8_in_mul_mat(ws)) {
++            mm_act_quant = GGML_ACT_QUANT_INT8_PER_ROW;
++            return x;
++        }
++        x = build_act_int8_per_token(ctx0, x);
++        cb(x, name, il);
++        return x;
++    };
++
+     for (int il = 0; il < n_layer; ++il) {
+         ggml_tensor * inpSA = inpL;
+ 
+@@ -105,8 +141,9 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+         cb(cur, "attn_norm", il);
+ 
+         if (hparams.act_int8_per_token) {
+-            cur = build_act_int8_per_token(ctx0, cur);
+-            cb(cur, "attn_in_q8", il);
++            const llama_layer & l = model.layers[il];
++            cur = l.wqkv ? act_int8_input(cur, { l.wqkv }, "attn_in_q8", il)
++                         : act_int8_input(cur, { l.wq, l.wk, l.wv }, "attn_in_q8", il);
+         }
+ 
+         // self-attention
+@@ -114,6 +151,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+             // compute Q and K and RoPE them
+             auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
+                     n_embd_head, n_head, n_head_kv, il);
++            mm_act_quant = GGML_ACT_QUANT_NONE;
+ 
+             Qcur = build_rope(Qcur, inp_pos, il);
+             Kcur = build_rope(Kcur, inp_pos, il);
+@@ -133,11 +171,11 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+                 cb(cur, "attn_sub_norm", il);
+ 
+                 if (hparams.act_int8_per_token) {
+-                    cur = build_act_int8_per_token(ctx0, cur);
+-                    cb(cur, "wo_in_q8", il);
++                    cur = act_int8_input(cur, { model.layers[il].wo }, "wo_in_q8", il);
+                 }
+ 
+                 cur = build_lora_mm(model.layers[il].wo, cur);
++                mm_act_quant = GGML_ACT_QUANT_NONE;
+                 if (model.layers[il].wo_b) {
+                     cur = ggml_add(ctx0, cur, model.layers[il].wo_b);
+                 }
+@@ -162,8 +200,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+         cb(cur, "ffn_norm", il);
+ 
+         if (hparams.act_int8_per_token) {
+-            cur = build_act_int8_per_token(ctx0, cur);
+-            cb(cur, "ffn_in_q8", il);
++            cur = act_int8_input(cur, { model.layers[il].ffn_up, model.layers[il].ffn_gate }, "ffn_in_q8", il);
+         }
+ 
+         if (model.layers[il].ffn_sub_norm) {
+@@ -173,6 +210,7 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+                     NULL,                      NULL,
+                     NULL,
+                     LLM_FFN_SILU, LLM_FFN_PAR, il);
++            mm_act_quant = GGML_ACT_QUANT_NONE;
+             cb(cur, "ffn_sub_out", il);
+ 
+             cur = build_norm(cur,
+@@ -181,11 +219,11 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+             cb(cur, "ffn_sub_norm", il);
+ 
+             if (hparams.act_int8_per_token) {
+-                cur = build_act_int8_per_token(ctx0, cur);
+-                cb(cur, "ffn_down_in_q8", il);
++                cur = act_int8_input(cur, { model.layers[il].ffn_down }, "ffn_down_in_q8", il);
+             }
+ 
+             cur = build_lora_mm(model.layers[il].ffn_down, cur);
++            mm_act_quant = GGML_ACT_QUANT_NONE;
+         } else {
+             cur = build_ffn(cur,
+                     model.layers[il].ffn_up,   NULL,
+-- 
+2.48.1
+

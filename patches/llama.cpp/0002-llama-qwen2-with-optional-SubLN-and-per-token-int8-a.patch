@@ -1,7 +1,7 @@
 From 0697d78ea839eabe681d0e4ab3d2d069d2e2ccfb Mon Sep 17 00:00:00 2001
 From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
 Date: Sun, 20 Dec 2026 23:23:09 -0500
-Subject: [PATCH 2/4] llama : qwen2 with optional SubLN and per-token int8
+Subject: [PATCH 2/6] llama : qwen2 with optional SubLN and per-token int8
  activation quantization
 
 When blk.N.attn_sub_norm / blk.N.ffn_sub_norm are present, the qwen2 graph applies an RMSNorm

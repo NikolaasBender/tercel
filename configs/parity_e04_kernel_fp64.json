@@ -1,0 +1,83 @@
+{
+  "_doc": "E04 kernel fix, diagnostic: as configs/parity_e04_kernel.json but the reference is the C1 forward in float64 (fp64 weights and activation quantizer, as scripts/parity_noise_floor.py), i.e. the C1 math with the least rounding. Run with --run-suffix=-rowq-ref64.",
+  "export": "checkpoints/dummy-student-v1",
+  "prompts": "configs/parity_prompts.jsonl",
+  "reference": {
+    "device": "cpu",
+    "threads": 8,
+    "dtype": "float64",
+    "allow_tf32": false
+  },
+  "llama": {
+    "tree": "tercel",
+    "ctx": 4096,
+    "batch": 4096,
+    "ubatch": 1024,
+    "threads": 16,
+    "cache_type": "f16",
+    "flash_attn": "auto"
+  },
+  "thresholds": {
+    "top1_agreement_min": 0.99,
+    "mean_kl_max": 0.01
+  },
+  "variants": {
+    "e03-tq2_0-q8emb-cpu": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e03-tq1_0-q8emb-cpu": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq1_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq1_0"
+      ],
+      "backend": "cpu"
+    },
+    "e03-tq2_0-q8emb-cpu-exact": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu",
+      "llama": {
+        "cache_type": "f32",
+        "flash_attn": "off"
+      }
+    },
+    "e03-tq2_0-f32emb-cpu": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0-f32emb.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0",
+        "--token-embd-type",
+        "f32"
+      ],
+      "backend": "cpu"
+    },
+    "e03-tq2_0-f32emb-cpu-exact": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0-f32emb.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0",
+        "--token-embd-type",
+        "f32"
+      ],
+      "backend": "cpu",
+      "llama": {
+        "cache_type": "f32",
+        "flash_attn": "off"
+      }
+    }
+  }
+}

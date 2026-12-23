@@ -1,0 +1,384 @@
+From ea2b8dfbb6b9fcef4768c4f73f797be0b00a6eb0 Mon Sep 17 00:00:00 2001
+From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
+Date: Tue, 22 Dec 2026 23:25:24 -0500
+Subject: [PATCH 5/6] ggml : GGML_ACT_QUANT_INT8_PER_ROW, BitNet b1.58 int8
+ activations in the CPU mul_mat
+
+A ternary (BitNet b1.58) linear is trained on per-token int8 activations: one absmax scale per
+row, g = max(max|x|, 1e-5), q = clamp(round_half_even(x * ((1/g) * 127)), -128, 127). The CPU
+mul_mat requantizes src1 in blocks of its own (Q8_K per 256 values for TQ1_0/TQ2_0, Q8_0 per 32
+for Q2_0/PTQ1_0), so int8 codes computed elsewhere do not survive into the integer dot product.
+
+ggml_mul_mat_set_act_quant(t, GGML_ACT_QUANT_INT8_PER_ROW) makes that quantization part of the
+op: the CPU backend writes each src1 row's codes into Q8_0/Q8_K blocks of scale 1 (whole rows per
+thread), the unchanged vec_dot kernels return the exact integer sum, and the fp32 row scale g/127
+is applied to dst in the existing scale pass. The codes equal torch's (`127.0 / g` is evaluated
+as reciprocal(g) * 127 there; nearbyintf rounds halves to even like torch.round).
+
+The op parameter changes the result, so ggml_backend_dev_supports_op refuses it on every
+non-CPU device (no offload, no silent fallback), and the CPU backend takes it only on the
+vec_dot path (no extra buffer, tiled or llamafile kernel). Matmuls without it are unchanged.
+---
+ ggml/include/ggml.h            | 17 ++++++++
+ ggml/src/ggml-backend.cpp      |  5 +++
+ ggml/src/ggml-cpu/ggml-cpu.c   | 80 ++++++++++++++++++++++++----------
+ ggml/src/ggml-cpu/ggml-cpu.cpp |  9 ++++
+ ggml/src/ggml-cpu/quants.c     | 48 ++++++++++++++++++++
+ ggml/src/ggml-cpu/quants.h     |  4 ++
+ ggml/src/ggml.c                | 17 ++++++++
+ 7 files changed, 158 insertions(+), 22 deletions(-)
+
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 9a824d401..08c9a6e53 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -286,6 +286,15 @@ extern "C" {
+         GGML_HINT_SRC0_IS_HADAMARD = 1,
+     };
+ 
++    // quantization of src1 that is part of a matrix multiplication's definition (unlike a hint, it changes the result;
++    // a backend that does not implement it must not claim the op)
++    enum ggml_act_quant {
++        GGML_ACT_QUANT_NONE         = 0,
++        // BitNet b1.58 int8 activations, one absmax scale per src1 row (the PyTorch training quantizer, bit for bit):
++        //   g = max(max_j |b_j|, 1e-5), q_j = clamp(round_half_even(b_j * ((1/g) * 127)), -128, 127), b_j <- q_j * (g/127)
++        GGML_ACT_QUANT_INT8_PER_ROW = 1,
++    };
++
+     // model file types
+     // [DEPRECATED] will be removed in v2 [TAG_GGML_VERSION_MAJOR_UPDATE]
+     enum ggml_ftype {
+@@ -1358,6 +1367,14 @@ extern "C" {
+             struct ggml_tensor * a,
+             enum ggml_op_hint    hint);
+ 
++    // set the src1 quantization of a matrix multiplication (only the CPU backend implements GGML_ACT_QUANT_INT8_PER_ROW)
++    GGML_API void ggml_mul_mat_set_act_quant(
++            struct ggml_tensor * a,
++            enum ggml_act_quant  act_quant);
++
++    GGML_API enum ggml_act_quant ggml_mul_mat_get_act_quant(
++            const struct ggml_tensor * a);
++
+     // indirect matrix multiplication
+     // an id of -1 skips the slot and zeroes the matching row of the result
+     GGML_API struct ggml_tensor * ggml_mul_mat_id(
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 019f4141c..309975253 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1046,6 +1046,11 @@ ggml_backend_buffer_t ggml_backend_dev_buffer_from_host_ptr(ggml_backend_dev_t d
+ 
+ bool ggml_backend_dev_supports_op(ggml_backend_dev_t device, const struct ggml_tensor * op) {
+     GGML_ASSERT(device);
++    // only the CPU backend implements the src1 quantization of a matrix multiplication; it changes the result,
++    // so no other device may take (or be offloaded) such an op
++    if (ggml_mul_mat_get_act_quant(op) != GGML_ACT_QUANT_NONE && ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++        return false;
++    }
+     return device->iface.supports_op(device, op);
+ }
+ 
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc1a34978..f8c9cae49 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1319,12 +1319,14 @@ static void ggml_cpu_bf16_to_vec_dot_type(const ggml_bf16_t * x, void * y, int64
+     }
+ }
+ 
+-// apply the scale of a (src[2]) carried by ggml_mul_mat_ext, broadcast over dst
++// apply the scale of a (src[2]) carried by ggml_mul_mat_ext, broadcast over dst, and the src1 row scales of
++// GGML_ACT_QUANT_INT8_PER_ROW (row_scale, one per dst row; F32 dst only)
+ static void ggml_compute_forward_mul_mat_scale(
+         const struct ggml_compute_params * params,
+-              struct ggml_tensor * dst) {
++              struct ggml_tensor * dst,
++        const float * row_scale) {
+     const struct ggml_tensor * scale = dst->src[2];
+-    if (!scale) {
++    if (!scale && !row_scale) {
+         return;
+     }
+ 
+@@ -1336,24 +1338,33 @@ static void ggml_compute_forward_mul_mat_scale(
+ 
+     ggml_barrier(params->threadpool);
+ 
+-    const char * sd = (const char *) scale->data;
+-    const int64_t sne0 = scale->ne[0], sne1 = scale->ne[1], sne2 = scale->ne[2], sne3 = scale->ne[3];
+     const int64_t nr = ne1 * ne2 * ne3;
+     for (int64_t ir = ith; ir < nr; ir += nth) {
+         const int64_t i1 = ir % ne1;
+         const int64_t i2 = (ir / ne1) % ne2;
+         const int64_t i3 = ir / (ne1 * ne2);
+-        const size_t so = (i1 % sne1)*scale->nb[1] + (i2 % sne2)*scale->nb[2] + (i3 % sne3)*scale->nb[3];
+-        if (dst->type == GGML_TYPE_BF16) {
+-            ggml_bf16_t * dp = (ggml_bf16_t *) ((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
++        if (scale) {
++            const char * sd = (const char *) scale->data;
++            const int64_t sne0 = scale->ne[0], sne1 = scale->ne[1], sne2 = scale->ne[2], sne3 = scale->ne[3];
++            const size_t so = (i1 % sne1)*scale->nb[1] + (i2 % sne2)*scale->nb[2] + (i3 % sne3)*scale->nb[3];
++            if (dst->type == GGML_TYPE_BF16) {
++                ggml_bf16_t * dp = (ggml_bf16_t *) ((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
++                for (int64_t i0 = 0; i0 < ne0; i0++) {
++                    dp[i0] = GGML_FP32_TO_BF16(GGML_BF16_TO_FP32(dp[i0]) * *(const float *) (sd + (i0 % sne0)*scale->nb[0] + so));
++                }
++                continue;
++            }
++            float * dp = (float *) ((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
+             for (int64_t i0 = 0; i0 < ne0; i0++) {
+-                dp[i0] = GGML_FP32_TO_BF16(GGML_BF16_TO_FP32(dp[i0]) * *(const float *) (sd + (i0 % sne0)*scale->nb[0] + so));
++                dp[i0] *= *(const float *) (sd + (i0 % sne0)*scale->nb[0] + so);
+             }
+-            continue;
+         }
+-        float * dp = (float *) ((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
+-        for (int64_t i0 = 0; i0 < ne0; i0++) {
+-            dp[i0] *= *(const float *) (sd + (i0 % sne0)*scale->nb[0] + so);
++        if (row_scale) {
++            float * dp = (float *) ((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
++            const float r = row_scale[ir];
++            for (int64_t i0 = 0; i0 < ne0; i0++) {
++                dp[i0] *= r;
++            }
+         }
+     }
+ }
+@@ -1372,9 +1383,13 @@ void ggml_compute_forward_mul_mat(
+         return;
+     }
+ 
++    // int8 per-row activations (GGML_ACT_QUANT_INT8_PER_ROW) take the vec_dot path: src1 rows become the codes in
++    // Q8_0/Q8_K blocks of scale 1, and the row scales are applied to dst at the end
++    const bool act_i8_row = ggml_mul_mat_get_act_quant(dst) == GGML_ACT_QUANT_INT8_PER_ROW;
++
+     // If tiled is supported, it will execute the full op here and we return
+-    if (ggml_compute_forward_mul_mat_tiled(params, dst)) {
+-        ggml_compute_forward_mul_mat_scale(params, dst);
++    if (!act_i8_row && ggml_compute_forward_mul_mat_tiled(params, dst)) {
++        ggml_compute_forward_mul_mat_scale(params, dst, NULL);
+         return;
+     }
+ 
+@@ -1417,7 +1432,7 @@ void ggml_compute_forward_mul_mat(
+ 
+     const bool src1_cont = ggml_is_contiguous(src1);
+ 
+-    if (!params->use_ref && src1_cont) {
++    if (!params->use_ref && src1_cont && !act_i8_row) {
+         for (int64_t i13 = 0; i13 < ne13; i13++)
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+@@ -1432,13 +1447,30 @@ void ggml_compute_forward_mul_mat(
+                                      src1->type,
+                                      dst->type))
+                     goto UseGgmlGemm1;
+-        ggml_compute_forward_mul_mat_scale(params, dst);
++        ggml_compute_forward_mul_mat_scale(params, dst, NULL);
+         return;
+     }
+ UseGgmlGemm1:;
+ #endif
+ 
+-    if (src1->type != vec_dot_type) {
++    // the row scales of GGML_ACT_QUANT_INT8_PER_ROW follow the quantized src1 in wdata (see ggml_graph_plan)
++    float * row_scale = act_i8_row
++        ? (float *) ((char *) params->wdata + GGML_PAD(ggml_row_size(vec_dot_type, ggml_nelements(src1)), 64))
++        : NULL;
++
++    if (act_i8_row) {
++        // whole rows per thread: each row needs its own absmax
++        GGML_ASSERT(src1->type == GGML_TYPE_F32);
++        const size_t nbw1 = ggml_row_size(vec_dot_type, ne10);
++        const int64_t nr = ne11*ne12*ne13;
++        for (int64_t ir = ith; ir < nr; ir += nth) {
++            const int64_t i11 = ir % ne11;
++            const int64_t i12 = (ir / ne11) % ne12;
++            const int64_t i13 = ir / (ne11*ne12);
++            row_scale[ir] = quantize_row_i8_per_row((const float *) ((const char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11),
++                                                    (char *) params->wdata + ir*nbw1, ne10, vec_dot_type);
++        }
++    } else if (src1->type != vec_dot_type) {
+         char * wdata = params->wdata;
+ 
+         const size_t nbw0 = ggml_type_size(vec_dot_type);
+@@ -1495,7 +1527,7 @@ UseGgmlGemm1:;
+     ggml_barrier(params->threadpool);
+ 
+ #if GGML_USE_LLAMAFILE
+-    if (!params->use_ref && src1->type != vec_dot_type) {
++    if (!params->use_ref && src1->type != vec_dot_type && !act_i8_row) {
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
+@@ -1513,7 +1545,7 @@ UseGgmlGemm1:;
+                                      vec_dot_type,
+                                      dst->type))
+                     goto UseGgmlGemm2;
+-        ggml_compute_forward_mul_mat_scale(params, dst);
++        ggml_compute_forward_mul_mat_scale(params, dst, NULL);
+         return;
+     }
+ UseGgmlGemm2:;
+@@ -1590,7 +1622,7 @@ UseGgmlGemm2:;
+         current_chunk = atomic_fetch_add_explicit(&params->threadpool->current_chunk, 1, memory_order_relaxed);
+     }
+ 
+-    ggml_compute_forward_mul_mat_scale(params, dst);
++    ggml_compute_forward_mul_mat_scale(params, dst, row_scale);
+ }
+ 
+ // ggml_compute_forward_mul_mat_id
+@@ -1941,7 +1973,7 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+     // extra_buffer op?
+     if (ggml_cpu_extra_compute_forward(params, tensor)) {
+         if (tensor->op == GGML_OP_MUL_MAT) {
+-            ggml_compute_forward_mul_mat_scale(params, tensor);
++            ggml_compute_forward_mul_mat_scale(params, tensor, NULL);
+         } else if (tensor->op == GGML_OP_MUL_MAT_ID) {
+             ggml_compute_forward_mul_mat_id_scale(params, tensor);
+         }
+@@ -3089,6 +3121,10 @@ struct ggml_cplan ggml_graph_plan(
+                         }
+                         // Workspace for tiled (see tiled.h)
+                         cur = GGML_PAD(cur, 64);
++                        if (ggml_mul_mat_get_act_quant(node) == GGML_ACT_QUANT_INT8_PER_ROW) {
++                            // src1 row scales (the op never takes the tiled path)
++                            cur += ggml_nrows(node->src[1])*sizeof(float);
++                        }
+                         cur += ggml_tiled_wdata_size(n_tasks, node);
+                     } break;
+                 case GGML_OP_MUL_MAT_ID:
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
+index bd05bfbb8..afea3c2e0 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -430,6 +430,15 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+         return true;
+     }
+ 
++    // int8 per-row src1 quantization: the vec_dot path with Q8_0/Q8_K activations (no extra buffer type kernels)
++    if (ggml_mul_mat_get_act_quant(op) != GGML_ACT_QUANT_NONE) {
++        const enum ggml_type vec_dot_type = ggml_get_type_traits_cpu(src0->type)->vec_dot_type;
++        return ggml_mul_mat_get_act_quant(op) == GGML_ACT_QUANT_INT8_PER_ROW &&
++               !(src0->buffer && ggml_backend_cpu_is_extra_buffer_type(src0->buffer->buft)) &&
++               (vec_dot_type == GGML_TYPE_Q8_0 || vec_dot_type == GGML_TYPE_Q8_K) &&
++               src1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
++    }
++
+     // check extra buffer types
+     // note: only the first sources are checked for extra buffer types to reduce overhead, increase if necessary
+     for (int i = 0; i < 4; i++) {
+diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
+index 267fb111d..1f4a3f5cc 100644
+--- a/ggml/src/ggml-cpu/quants.c
++++ b/ggml/src/ggml-cpu/quants.c
+@@ -11,6 +11,7 @@
+ 
+ #include <string.h>
+ #include <assert.h>
++#include <math.h>
+ #include <float.h>
+ #include <stdlib.h> // for qsort
+ #include <stdio.h>  // for GGML_ASSERT
+@@ -131,6 +132,53 @@ void quantize_row_q8_K_generic(const float * GGML_RESTRICT x, void * GGML_RESTRI
+     quantize_row_q8_K_ref(x, y, k);
+ }
+ 
++//===================================== int8 per row (BitNet b1.58 activations) ===========
++
++static inline int8_t i8_per_row_code(float v) {
++    v = nearbyintf(v); // the default rounding mode: halves to even, as torch.round
++    return (int8_t) (v < -128.0f ? -128.0f : (v > 127.0f ? 127.0f : v));
++}
++
++float quantize_row_i8_per_row(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k, enum ggml_type type) {
++    float g = 0.0f;
++    for (int64_t j = 0; j < k; ++j) {
++        const float a = fabsf(x[j]);
++        g = a > g ? a : g;
++    }
++    g = g > 1e-5f ? g : 1e-5f;
++    // torch evaluates `127.0 / g` as reciprocal(g) * 127, which differs from 127/g in the last bit
++    const float s = (1.0f / g) * 127.0f;
++
++    if (type == GGML_TYPE_Q8_0) {
++        assert(k % QK8_0 == 0);
++        block_q8_0 * GGML_RESTRICT y = vy;
++        for (int64_t i = 0; i < k / QK8_0; ++i) {
++            y[i].d = GGML_CPU_FP32_TO_FP16(1.0f);
++            for (int j = 0; j < QK8_0; ++j) {
++                y[i].qs[j] = i8_per_row_code(x[i*QK8_0 + j] * s);
++            }
++        }
++    } else {
++        GGML_ASSERT(type == GGML_TYPE_Q8_K);
++        assert(k % QK_K == 0);
++        block_q8_K * GGML_RESTRICT y = vy;
++        for (int64_t i = 0; i < k / QK_K; ++i) {
++            y[i].d = 1.0f;
++            for (int j = 0; j < QK_K; ++j) {
++                y[i].qs[j] = i8_per_row_code(x[i*QK_K + j] * s);
++            }
++            for (int j = 0; j < QK_K/16; ++j) {
++                int sum = 0;
++                for (int ii = 0; ii < 16; ++ii) {
++                    sum += y[i].qs[j*16 + ii];
++                }
++                y[i].bsums[j] = sum;
++            }
++        }
++    }
++    return g / 127.0f;
++}
++
+ //===================================== Dot products =================================
+ 
+ void ggml_vec_dot_q1_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+diff --git a/ggml/src/ggml-cpu/quants.h b/ggml/src/ggml-cpu/quants.h
+index a3059af2a..1b9e23ce6 100644
+--- a/ggml/src/ggml-cpu/quants.h
++++ b/ggml/src/ggml-cpu/quants.h
+@@ -33,6 +33,10 @@ void quantize_row_q5_K(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, in
+ void quantize_row_q6_K(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k);
+ void quantize_row_q8_K(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k);
+ 
++// GGML_ACT_QUANT_INT8_PER_ROW: the int8 codes of one row (one absmax scale for the whole row) into Q8_0 or Q8_K
++// blocks with block scale 1; returns the row scale g/127
++float quantize_row_i8_per_row(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k, enum ggml_type type);
++
+ void quantize_row_tq1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k);
+ void quantize_row_tq2_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k);
+ 
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index 741da34e4..67bf2f6f8 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -3493,6 +3493,23 @@ void ggml_mul_mat_set_hint(
+     ggml_set_op_params_i32(a, 1, hint_i32);
+ }
+ 
++// op_params of GGML_OP_MUL_MAT: [0] accumulator precision, [1] hint, [3] src1 precision, [4] src1 quantization
++void ggml_mul_mat_set_act_quant(
++        struct ggml_tensor * a,
++        enum ggml_act_quant  act_quant) {
++    GGML_ASSERT(a->op == GGML_OP_MUL_MAT);
++
++    ggml_set_op_params_i32(a, 4, (int32_t) act_quant);
++}
++
++enum ggml_act_quant ggml_mul_mat_get_act_quant(
++        const struct ggml_tensor * a) {
++    if (a->op != GGML_OP_MUL_MAT) {
++        return GGML_ACT_QUANT_NONE;
++    }
++    return (enum ggml_act_quant) ggml_get_op_params_i32(a, 4);
++}
++
+ // ggml_mul_mat_id
+ 
+ /*
+-- 
+2.48.1
+

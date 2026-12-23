@@ -1,7 +1,7 @@
 From 2816c00b6354c14c2f39dd87133fb688cf4f5f71 Mon Sep 17 00:00:00 2001
 From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
 Date: Sun, 20 Dec 2026 23:23:09 -0500
-Subject: [PATCH 1/4] gguf-py : optional SubLN tensors and
+Subject: [PATCH 1/6] gguf-py : optional SubLN tensors and
  activation_int8_per_token key for qwen2
 
 BitDistill-style ternary students of Qwen2 add a BitNet SubLN (RMSNorm) before o_proj and

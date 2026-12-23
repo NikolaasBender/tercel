@@ -1,7 +1,7 @@
 From 5a3f8e012d2760c73566bc3afe9d2182244cf37e Mon Sep 17 00:00:00 2001
 From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
 Date: Sun, 20 Dec 2026 23:23:09 -0500
-Subject: [PATCH 4/4] examples : add llama-logits-dump for full-vocabulary
+Subject: [PATCH 4/6] examples : add llama-logits-dump for full-vocabulary
  logit comparisons
 
 Reads token-id prompts from stdin and writes the logits of every position as float32 to a file

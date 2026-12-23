@@ -1,0 +1,83 @@
+{
+  "_doc": "E04 kernel fix (Kernel, 2026-12-23; docs/experiments/E04-parity.md 'kernel fix'): the fork's exact per-token int8 CPU matmul (GGML_ACT_QUANT_INT8_PER_ROW, patches 0005-0006). Same reference, prompts and thresholds as configs/parity_e04.json; run with scripts/parity.py --config configs/parity_e04_kernel.json --llama-dir <fork checkout with the fix> --run-suffix=-rowq. The f32emb variants isolate the Q8_0 tied embedding.",
+  "export": "checkpoints/dummy-student-v1",
+  "prompts": "configs/parity_prompts.jsonl",
+  "reference": {
+    "device": "cpu",
+    "threads": 8,
+    "dtype": "float32",
+    "allow_tf32": false
+  },
+  "llama": {
+    "tree": "tercel",
+    "ctx": 4096,
+    "batch": 4096,
+    "ubatch": 1024,
+    "threads": 16,
+    "cache_type": "f16",
+    "flash_attn": "auto"
+  },
+  "thresholds": {
+    "top1_agreement_min": 0.99,
+    "mean_kl_max": 0.01
+  },
+  "variants": {
+    "e03-tq2_0-q8emb-cpu": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e03-tq1_0-q8emb-cpu": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq1_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq1_0"
+      ],
+      "backend": "cpu"
+    },
+    "e03-tq2_0-q8emb-cpu-exact": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu",
+      "llama": {
+        "cache_type": "f32",
+        "flash_attn": "off"
+      }
+    },
+    "e03-tq2_0-f32emb-cpu": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0-f32emb.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0",
+        "--token-embd-type",
+        "f32"
+      ],
+      "backend": "cpu"
+    },
+    "e03-tq2_0-f32emb-cpu-exact": {
+      "export": "checkpoints/e03-student-ternary-v1",
+      "gguf": "checkpoints/gguf/e03-student-tq2_0-f32emb.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0",
+        "--token-embd-type",
+        "f32"
+      ],
+      "backend": "cpu",
+      "llama": {
+        "cache_type": "f32",
+        "flash_attn": "off"
+      }
+    }
+  }
+}

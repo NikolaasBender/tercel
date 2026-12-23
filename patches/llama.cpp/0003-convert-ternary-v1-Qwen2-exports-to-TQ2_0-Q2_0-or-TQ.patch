@@ -1,7 +1,7 @@
 From f2f58ebe8105e0f33e91081178501d7dbb56504b Mon Sep 17 00:00:00 2001
 From: Nikolaas Bender <nikolaas.m.c.bender@gmail.com>
 Date: Sun, 20 Dec 2026 23:23:09 -0500
-Subject: [PATCH 3/4] convert : ternary-v1 Qwen2 exports to TQ2_0/Q2_0 or
+Subject: [PATCH 3/6] convert : ternary-v1 Qwen2 exports to TQ2_0/Q2_0 or
  TQ1_0/PTQ1_0 with fp32 tensor scales
 
 A ternary-v1 export (config.json "tercel".format) stores each linear as int8 codes in

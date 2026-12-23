@@ -7,8 +7,9 @@ its own subprocess, so CUDA memory statistics start clean and an OOM only kills 
     flock /tmp/tercel-gpu.lock uv run python scripts/bench_throughput.py configs/bench_distill_sweep.toml
     uv run python scripts/bench_throughput.py configs/bench_distill_sweep.toml --only d2048_mb2   # one run
 
-Results: runs/e03/<config stem>/<run name>/{steps.jsonl,summary.json,smi.csv}; a combined
-runs/e03/<config stem>/summary.jsonl.
+Results: <runs dir>/<config stem>/<run name>/{steps.jsonl,summary.json,smi.csv}; a combined
+<runs dir>/<config stem>/summary.jsonl. The runs dir is runs/e03 unless --runs-dir is given.
+A run stops early (status "stopped", final export still written) when a file named STOP appears in its run dir.
 
 Run keys:
   mode            "distill" (surgery student + frozen bf16 teacher, L = CE + lam*LD + gamma*AD)
@@ -24,6 +25,9 @@ Run keys:
   compile         bool; torch.compile each decoder layer
   export          bool; after a successful distill run, write the student as ternary-v1 to <run dir>/student-ternary-v1
                   (codes from the fp32 latents, tokenizer files included) plus SHA256SUMS
+  export_at_s     list of timed-seconds marks; at each, export to <run dir>/student-ternary-v1-t<mark>s and append a
+                  line to <run dir>/exports.jsonl (step, tokens, elapsed, sha256). Distill only. Every export is
+                  written twice and must hash identically.
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ DEFAULTS = dict(
     compile=False,
     seed=0,
     export=False,
+    export_at_s=[],
 )
 
 
@@ -219,6 +224,24 @@ def environment() -> dict:
     }
 
 
+def export_checked(student, exp_dir: Path, tokenizer_dir) -> str:
+    """Export ternary-v1 twice from the same in-memory student; the two must hash identically (D012 practice).
+    Writes <exp_dir>/SHA256SUMS and returns the sha256 of model.safetensors."""
+    from tercel.student import export_ternary_v1
+
+    check = exp_dir.with_name(exp_dir.name + ".check")
+    sums = []
+    for d in (exp_dir, check):
+        export_ternary_v1(student, d, tokenizer_dir=tokenizer_dir)
+        sums.append(subprocess.run(["sha256sum", *sorted(p.name for p in d.iterdir() if p.name != "SHA256SUMS")],
+                                   cwd=d, capture_output=True, text=True, check=True).stdout)
+    if sums[0] != sums[1]:
+        raise RuntimeError(f"export not reproducible:\n{sums[0]}\n{sums[1]}")
+    shutil.rmtree(check)
+    (exp_dir / "SHA256SUMS").write_text(sums[0])
+    return next(l.split()[0] for l in sums[0].splitlines() if l.endswith(" model.safetensors"))
+
+
 def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
     import numpy as np
     import torch
@@ -226,7 +249,7 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
     from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
     sys.path.insert(0, str(ROOT / "src"))
-    from tercel.student import FlipRateTracker, enable_gradient_checkpointing, export_ternary_v1, surgery
+    from tercel.student import FlipRateTracker, enable_gradient_checkpointing, surgery
     from tercel.student.losses import BitDistillLoss, DistillConfig, shift_labels
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -275,6 +298,7 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
     t_timed0 = None
     status = "ok"
     last_stats: dict = {}
+    marks = sorted(float(m) for m in cfg["export_at_s"]) if cfg["mode"] == "distill" else []
     try:
         torch.cuda.reset_peak_memory_stats()
         while True:
@@ -305,7 +329,21 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
             if step == cfg["warmup_steps"]:
                 t_timed0 = time.perf_counter()
                 smi.timing.set()
-            if t_timed0 is not None and time.perf_counter() - t_timed0 >= cfg["duration_s"]:
+            elapsed = time.perf_counter() - t_timed0 if t_timed0 is not None else 0.0
+            if marks and t_timed0 is not None and elapsed >= marks[0]:
+                mark = marks.pop(0)
+                te = time.perf_counter()
+                d = f"student-ternary-v1-t{mark:g}s"
+                sha = export_checked(student, out_dir / d, base)
+                with (out_dir / "exports.jsonl").open("a") as f:
+                    f.write(json.dumps({"dir": d, "mark_s": mark, "elapsed_s": elapsed, "step": step,
+                                        "tokens": step * tokens_per_step, "model_sha256": sha,
+                                        "export_s": time.perf_counter() - te}) + "\n")
+                steps_f.flush()
+            if t_timed0 is not None and elapsed >= cfg["duration_s"]:
+                break
+            if (out_dir / "STOP").exists():
+                status = "stopped"
                 break
             if not torch.isfinite(loss):
                 status = "nonfinite-loss"
@@ -343,19 +381,9 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
             "other_gpu_procs_during_timing_mib": {str(k): v for k, v in smi.intruders.items()},
         })
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")  # kept even if export fails
-    if cfg["export"] and cfg["mode"] == "distill" and status == "ok":
-        # Export twice from the same in-memory student; the two exports must hash identically (D012 practice).
-        sums = []
-        for d in ("student-ternary-v1", "student-ternary-v1.check"):
-            exp = export_ternary_v1(student, out_dir / d, tokenizer_dir=base)
-            sums.append(subprocess.run(["sha256sum", *sorted(p.name for p in exp.iterdir())], cwd=exp,
-                                       capture_output=True, text=True, check=True).stdout)
-        if sums[0] != sums[1]:
-            raise RuntimeError(f"export not reproducible:\n{sums[0]}\n{sums[1]}")
-        shutil.rmtree(out_dir / "student-ternary-v1.check")
-        exp = out_dir / "student-ternary-v1"
-        (exp / "SHA256SUMS").write_text(sums[0])
-        summary["export_dir"] = str(exp.relative_to(ROOT))
+    if cfg["export"] and cfg["mode"] == "distill" and status in ("ok", "stopped"):
+        export_checked(student, out_dir / "student-ternary-v1", base)
+        summary["export_dir"] = str((out_dir / "student-ternary-v1").relative_to(ROOT))
         summary["export_double_checked"] = True
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
@@ -442,6 +470,7 @@ def main() -> None:
     ap.add_argument("config", type=Path, nargs="?")
     ap.add_argument("--only", nargs="*", help="run names to execute")
     ap.add_argument("--tokens", type=Path, default=ROOT / "runs/e03/tokens.npy")
+    ap.add_argument("--runs-dir", type=Path, default=ROOT / "runs/e03", help="output root (default runs/e03)")
     ap.add_argument("--child", help=argparse.SUPPRESS)
     ap.add_argument("--select-best", type=Path, metavar="OUT_TOML",
                     help="write a one-run config from the best clean run in --from (E03 selection rule)")
@@ -473,7 +502,7 @@ def main() -> None:
         return
 
     stem = a.config.stem
-    base_out = ROOT / "runs/e03" / stem
+    base_out = a.runs_dir.resolve() / stem
     runs = load_runs(a.config)
     if a.child:
         cfg = next(r for r in runs if r["name"] == a.child)
@@ -490,7 +519,8 @@ def main() -> None:
         if a.only and cfg["name"] not in a.only:
             continue
         print(f"=== {cfg['name']}", flush=True)
-        rc = subprocess.run([sys.executable, __file__, str(a.config), "--tokens", str(a.tokens), "--child", cfg["name"]]).returncode
+        rc = subprocess.run([sys.executable, __file__, str(a.config), "--tokens", str(a.tokens), "--runs-dir",
+                             str(a.runs_dir), "--child", cfg["name"]]).returncode
         sp = base_out / cfg["name"] / "summary.json"
         if sp.exists():
             s = json.loads(sp.read_text())
