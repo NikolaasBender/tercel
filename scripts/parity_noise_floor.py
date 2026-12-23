@@ -38,7 +38,12 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=16)
     ap.add_argument("--export", help="ternary-v1 export dir, relative to the repo root (default: the config's export)")
     ap.add_argument("--tag", default="", help="run-dir tag: runs/parity/noise-floor-<tag>-fp32-vs-fp64-limitN")
+    ap.add_argument("--modes", default="per-token,none",
+                    help="comma-separated activation-quantizer modes to compare: per-token, none (default both)")
     args = ap.parse_args()
+    modes = args.modes.split(",")
+    if not modes or set(modes) - {"per-token", "none"}:
+        raise SystemExit(f"--modes: expected per-token and/or none, got {args.modes!r}")
     cfg = json.loads(args.config.read_text())
     torch.set_num_threads(args.threads)
     prompts = [json.loads(l) for l in (ROOT / cfg["prompts"]).read_text().splitlines()][: args.limit]
@@ -50,9 +55,10 @@ def main() -> None:
         if isinstance(mod, bl.FrozenBitLinear):
             mod.dequantized_weight = (lambda m=mod: m.weight_codes.double() * m.weight_scale.double())
 
-    out = {}
+    out = {"modes": modes}
     orig = bl.act_quant_int8
-    for mode, fn32, fn64 in (("per-token", orig, act_quant_any_dtype), ("none", lambda x, eps=0: x, lambda x, eps=0: x)):
+    all_modes = (("per-token", orig, act_quant_any_dtype), ("none", lambda x, eps=0: x, lambda x, eps=0: x))
+    for mode, fn32, fn64 in (m for m in all_modes if m[0] in modes):
         per = {k: [] for k in ("kl", "agree", "margin", "test_in_ref_top2", "ref_entropy")}
         for p in prompts:
             ids = torch.tensor([p["token_ids"]])

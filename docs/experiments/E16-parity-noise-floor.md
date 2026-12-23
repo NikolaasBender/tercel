@@ -29,8 +29,9 @@ How long must the ternary student be distilled before two PyTorch evaluations th
   - Command: `HF_HUB_OFFLINE=1 flock /tmp/tercel-gpu.lock systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 uv run python scripts/bench_throughput.py configs/bench_e16_lr1e-4.toml --runs-dir runs/e16`. Memory policy per D029.
   - [`configs/bench_e16_lr3e-4.toml`](../../configs/bench_e16_lr3e-4.toml) is identical except for lr 3e-4. It runs only if the lr 1e-4 run meets the stop rule within 2 h, using the remaining 4 h budget.
 - **Measurement (per export):**
-  - Command: `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 uv run python scripts/parity_noise_floor.py --export <dir> --limit 20 --threads 8 --tag e16-<run>-t<mark>`. It runs on CPU, concurrently with training, and writes `runs/parity/noise-floor-<tag>-fp32-vs-fp64-limit20/summary.json`.
-  - Recorded from the `per-token` mode: top-1 agreement, mean KL, top-1 at reference margin ≥ 0.1, and mean reference entropy. The `none` mode (no activation quantization) is recorded as the exactness control.
+  - Command: `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 uv run python scripts/parity_noise_floor.py --export <dir> --limit 20 --threads 8 --tag e16-<run>-t<mark> --modes per-token` (both modes for the final export). It runs on CPU, concurrently with training, one eval at a time with the newest export first (`runs/e16/evalwatch.py`). It writes `runs/parity/noise-floor-<tag>-fp32-vs-fp64-limit20/summary.json` and one line per export in `runs/e16/noise-floor.jsonl`.
+  - Recorded from the `per-token` mode: top-1 agreement, mean KL, top-1 at reference margin ≥ 0.1, and mean reference entropy. The `none` mode (no activation quantization) is the exactness control; it runs only on the final export, because one mode takes ~38 min on CPU at the current host load.
+  - Pre-run amendment (01:35): `--modes` and the per-token-only periodic evals were added after a timing check on the E03 export, before any E16 training.
   - From training: CE (mean of the last 50 steps before the export), flip rate (per 100 steps), step and tokens at the export.
 - **Metric and the threshold that decides:**
   - An export is a **Gate 0 candidate** if its per-token noise floor has top-1 ≥ 0.99 and mean KL < 0.01 on the 20 prompts.

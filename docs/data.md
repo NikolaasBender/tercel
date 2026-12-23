@@ -74,6 +74,37 @@ Decontamination score histogram over candidates (max containment, either directi
 
 `data/shards/<split>/b<bucket>-<k>.{tokens.npy (uint32 [n_seq, 4096]), flags.npy (uint8), index.parquet, sha256.json}` ([pack.py](../src/tercel/data/pack.py)). Flag bits: 1 = LOSS (middle + end token for FIM; every token for L2R), 2 = REAL (not padding: the "all tokens" objective of E09), 4 = DOC_START (reset attention/positions per example). Pad id = `<|endoftext|>` with flags 0. Best-fit packing over 64 open sequences. `manifest.json` lists every shard with its sha256; `Shard(stem, verify=True)` re-checks on load.
 
+## Full build (`configs/data.toml` sha `adc0a715…`, 2026-12-23 01:01–02:57 EST, tercel `e0eb9b1-dirty`, workstation after the RAM fix)
+
+The build ran as 128 buckets with 4 workers inside `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0`. Peak memory was 6.07 GiB total PSS and 1.89 GiB for the largest single process. Build time was 6,825 s. `report.json`, `manifest.json` (sha `34a9c0ee…`, 512 shards), `validate.json`, `filter_samples.json` and `spotcheck.md` are in `data/shards/`, 17 GB in all.
+
+| Split | Target | REAL tokens | LOSS tokens | Seqs × 4096 | Examples | Failed | Pad |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| val | 10M | 9,149,463 | 684,289 | 2,471 | 6,298 | 1 | 9.6% |
+| teacher | 500M | 501,327,140 | 37,935,138 | 124,745 | 322,976 | 69 | 1.9% |
+| distill | 1B | 1,001,367,152 | 74,767,392 | 248,462 | 641,035 | 138 | 1.6% |
+| warmup | 2B | 2,001,327,636 | 695,753,710 | 490,869 | 1,634,391 | 290 | 0.5% |
+
+- **Language mix achieved** (REAL tokens, all three training splits within 0.02 points of [D010](decisions.md#d010-corpus-the-stack-dedup-v12-weighted-toward-nicks-and-safims-languages)): Python 39.9%, TypeScript 12.0%, C++ 12.0%, Java 10.0%, JavaScript 8.0%, C# 5.0%, C 4.0%, Go 3.0%, Rust 3.0%, Shell 3.0%.
+- **FIM example stats** (distill; teacher and warmup within a fraction of a point):
+
+  | Statistic | Value |
+  | --- | --- |
+  | Mean length | 1,562 tokens |
+  | Mean ring chunks | 4.5 |
+  | No chunks | 11.8% (pilot: 54%) |
+  | Full 8-chunk ring | 13.7% |
+  | Chunks dropped to fit 4,096 | 0.9% |
+  | Abstain | 7.0% |
+  | SPM | 5.0% |
+
+  Whole repos give the extra context the pilot lacked, so the open issue about thin extra context is resolved.
+- **Validation:**
+  - every one of the 128 shards per split re-verified by sha256;
+  - 300/300 sampled examples per split decode to a window of their source file, and 300/300 pass the git-blob sha1 check;
+  - every FIM example ends with the end token, and every abstain example has an empty middle.
+- **"Failed"** counts examples whose FIM transform found no valid span after 4 attempts or didn't fit the sequence; they are skipped, not truncated.
+
 ## Pilot results (`configs/data-pilot.toml`, 2026-12-22 15:08–15:15 EST, tercel `156318f-dirty`, workstation after the RAM fix)
 
 Shard 0 of each language, 25% of repos, 8 buckets, ring of 8 chunks ([D021](decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)), tokenization without Unicode normalization (D024, see [infill-format.md](infill-format.md)). Built twice (A and B, separate work and output dirs, `runs/data/postfix/pilot_ab.sh`, 8 workers); work log [journal/worklogs/2026-12-22-Data2.md](journal/worklogs/2026-12-22-Data2.md).
