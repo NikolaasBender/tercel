@@ -110,6 +110,61 @@ ops on 4 tensors per layer, and `pool_1d` on the CPU backend is single-threaded.
 would be a dedicated op, or a matmul path that quantizes activations per row (bitnet.cpp's I2_S kernels
 quantize activations per tensor). The parity numbers decide whether it is needed for trained students.
 
+The CPU path no longer uses this emulation (next section). One claim above was wrong: torch evaluates
+`127.0 / g` as `reciprocal(g) · 127`, not as a division, so `127/g` differs from it in the last bit for about a
+quarter of all g; the graph fallback now computes it torch's way.
+
+## Decision 3b: exact per-token int8 activations in the CPU matmul (patches 0005–0006)
+
+E04 on the trained E03 student located the whole Gate 0 gap in activation quantization: the graph is exact
+(F32 weights, no activation quantization on either side: top-1 0.999994), but the in-graph per-token quantizer
+followed by ggml's per-block requantization gave top-1 0.846. The requantization is the problem: the int8
+codes the student was trained on never reach the dot product, because each Q8_K/Q8_0 block gets its own absmax
+scale and re-rounds them.
+
+**What the fork does now.** A new op parameter on `GGML_OP_MUL_MAT`, `GGML_ACT_QUANT_INT8_PER_ROW`
+(`ggml_mul_mat_set_act_quant`, stored in `op_params[4]`), makes training's quantizer part of the matmul's
+definition. On the CPU backend, for a weight whose `vec_dot_type` is Q8_0 or Q8_K (all four ternary types):
+
+1. each src1 row (one token) is quantized as a whole by `quantize_row_i8_per_row`:
+   `g = max(max|x|, 1e-5)`, `s = (1/g)·127` (torch's evaluation order), `q = clamp(nearbyint(x·s), −128, 127)`
+   (halves to even, as `torch.round`), written into Q8_0/Q8_K blocks with block scale **1** (fp16 1.0 is exact)
+   and, for Q8_K, the block sums;
+2. the unchanged `vec_dot` kernels then return the exact integer sum `Σ c·q` (block scales are 1 on both
+   sides, so every partial sum is an integer below 2²⁴ and exact in fp32);
+3. the existing scale pass of `ggml_mul_mat_ext` multiplies by the weight's `.scale` and then by the row's fp32
+   `g/127` (kept in the work buffer, one float per row).
+
+So the product is `s_w · (g/127) · Σ c·q` with training's codes, up to fp32 rounding. Rows are quantized whole
+per thread (each needs its own absmax); GCC vectorizes the code loop to `vroundps`.
+
+**Where it applies.** The qwen2 graph gives the op, and the raw input, to a ternary linear group (q/k/v, o,
+gate/up, down) when every weight in it is TQ1_0/TQ2_0/Q2_0/PTQ1_0 and lives in host memory; then the in-graph
+fake quantization is skipped. Anything else (weights on a GPU, F32 GGUFs, other types) keeps the in-graph
+fake quantization. Because the parameter changes the result, `ggml_backend_dev_supports_op` refuses it on every
+non-CPU device: such a matmul is never offloaded and never computed without the quantization. Inside the CPU
+backend it takes only the `vec_dot` path (no tiled, llamafile or extra-buffer kernel). Models without
+`qwen2.activation_int8_per_token` build the same graph as before (E04 regression).
+
+**Why this design.** Alternatives considered:
+
+- *d = g/127 in every block* (the obvious version): exact for Q8_K (fp32 `d`), but Q8_0's `d` is fp16, which
+  rounds `g/127` by up to 2⁻¹² relative (and underflows to subnormals for small rows); Q2_0 and PTQ1_0 use Q8_0.
+  Block scale 1 plus one fp32 multiply per output is exact for both and adds no pass (the `.scale` pass exists).
+- *keep the in-graph fake quantization and only change the CPU requantization* (as an ignorable hint: requantizing
+  `q·g/127` per row recovers `q` exactly): backend-safe without the guard, but keeps the 7 extra graph ops per
+  quantization point and the single-threaded `pool_1d`.
+- *a new quantized activation type or op that outputs int8 rows*: the matmul would need a new src1 type on
+  every backend; the op parameter reuses every existing ternary `vec_dot` kernel unchanged.
+- *bitnet.cpp's I2_S*: per-tensor activation scale (one scale for all tokens), not what this student was
+  trained with.
+
+Open for upstream: the name and slot of the parameter (an op parameter that changes semantics, next to the
+precision fields that only grant permissions), GPU implementations (not written: CUDA's quantized matmuls quantize
+activations into block formats of their own, so the same treatment would be needed there; until then GPU-resident
+ternary weights keep the in-graph emulation), and whether the BitNet graph should use it too.
+Results: [E04 "kernel fix"](experiments/E04-parity.md#kernel-fix-exact-per-token-int8-activations-on-the-cpu-2026-12-23).
+
 ## Getting full logits out of llama.cpp
 
 `examples/logits-dump` adds `llama-logits-dump`: it loads a model once, reads token-id prompts from stdin
@@ -131,6 +186,7 @@ bit-identical floats. Status and numbers are in [E04](experiments/E04-parity.md)
 
 1. Arch choice (A / B / C above), and naming of the SubLN tensors (reuse `attn_sub_norm`/`ffn_sub_norm`).
 2. Ternary storage for rows that are not a multiple of 256 (Q2_0 vs a new type), and the quantize fallback.
-3. Whether to emulate per-token int8 activations, and if so as graph ops or a dedicated op.
+3. Whether to emulate per-token int8 activations, and if so as graph ops or a dedicated op (the fork now does it
+   inside the CPU matmul, Decision 3b; the graph ops remain for other backends).
 4. Whether `<tensor>.scale` is the intended way to carry a per-tensor ternary scale (it keeps fp32 precision
    and avoids repeating the scale in every block).

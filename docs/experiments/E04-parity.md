@@ -172,6 +172,57 @@ Then `scripts/parity_regression.py --gguf <stock F32 GGUF>` for the bit-identity
 | workstation, 2026-12-20 23:49, CPU (-t 32), **pre-fix** | fork tree `8352ccb0`, build-cpu | `dummy-student-v1-tq2_0.gguf`, two conversions identical, sha256 `093603b7…26d9`, act quant on | `runs/gate0-ws/request.json` (llama.vscode-shaped `/infill`, one extra chunk, greedy, n_predict 32) | HTTP 200, 32 tokens of garbage (`"aced__::eredKeyValue Publisher(master …"`), 49 prompt tokens | serves; decode 1,470 ms/token (machine at load ~24 with other jobs; not a latency number, but see open problems) |
 | laptop, 2026-12-20 23:55 EST, CPU | fork tree `8352ccb0` (built from `patches/llama.cpp/`), native AVX-512, server build 13563 (`79aa1089`) | converted on the laptop from the sha-verified export, two conversions identical, sha256 `093603b7…26d9` (same as the workstation's), 249,634,144 bytes, act quant on | same (`~/tercel/runs/gate0/request.json`) | HTTP 200 in 0.58 s, 32 tokens of garbage (`"� leveling native Request:(coder(builderPATCH …"`), 49 prompt tokens; prompt 227.5 ms (215 tok/s), decode 346.5 ms for 32 tokens (**89.5 tok/s**) | **serves** (recorded by the parent from `~/tercel/runs/gate0/`, 2026-12-21) |
 
+### Kernel fix: exact per-token int8 activations on the CPU (2026-12-23)
+
+Written by Kernel (work log: [2026-12-23-Kernel](../journal/worklogs/2026-12-23-Kernel.md)); Inference2's sections
+above are unchanged. Design: [llama-cpp-design.md, Decision 3b](../llama-cpp-design.md#decision-3b-exact-per-token-int8-activations-in-the-cpu-matmul-patches-00050006).
+
+**Change.** The grouped runs put the whole gap in activation quantization, and the obvious suspect was ggml
+requantizing the already-int8 activations per Q8_K/Q8_0 block inside the ternary matmuls. Fork commits `ea2b8dfbb`
+and `10a613c56` (patches `0005`, `0006`) add `GGML_ACT_QUANT_INT8_PER_ROW`: on the CPU, a ternary matmul now
+quantizes each token's row itself with training's quantizer (one absmax scale per row; `(1/g)·127` as torch
+evaluates `127.0/g`; halves to even) into blocks of scale 1, takes the exact integer dot product, and applies
+`g/127` in fp32. The in-graph fake quantization is skipped for those matmuls. Unit test
+`tests/test_parity_rowquant.py` (8 cases, TQ1_0/TQ2_0/Q2_0/PTQ1_0): through a real ggml CPU matmul, an identity
+weight returns `act_quant_int8(x)` exactly and a random ternary weight returns exactly `fl(Σc·q · g/127)`, on rows
+with > 300 exact .5 ties, an all-zero row and a row under the 1e-5 clamp.
+
+**Results** (workstation, fork worktree `third_party/llama.cpp-tercel-rowq` at `10a613c56`, built clean in its own
+`build-cpu`; tercel `207e325` + uncommitted work; C1 reference on CPU; `configs/parity_e04_kernel.json` and
+`configs/parity_e04_kernel_fp64.json`; `scripts/parity.py ... --llama-dir third_party/llama.cpp-tercel-rowq
+--run-suffix=-rowq[-ref64]`; 2–4 llama.cpp threads, 4 torch threads, both measured bit-invariant):
+
+| llama.cpp (new path) | reference | prompts (positions) | top-1 | mean KL | top-1, margin ≥ 0.1 |
+| --- | --- | --- | --- | --- | --- |
+| **Gate 0 file** (TQ2_0+Q2_0, Q8_0 emb, FA auto, KV F16) | C1 fp32 | 10 (8,587) | **0.8518** | **0.0234** | 0.9079 |
+| TQ1_0+PTQ1_0, Q8_0 emb, defaults | C1 fp32 | 10 (8,587) | 0.8518 | 0.0234 | 0.9079 (bit-identical arrays to TQ2_0) |
+| *old path, same 10 prompts* (Inference2's KV F32 run / TQ1_0 run) | C1 fp32 | 10 (8,587) | 0.8534 / 0.8485 | 0.0253 / 0.0256 | 0.9086 / 0.9018 |
+| TQ2_0+Q2_0, **F32 emb**, KV F32, FA off | C1 fp32 | 3 (1,695) | 0.8779 | 0.0140 | 0.9392 |
+| Gate 0 file | C1 **fp64** | 10 (8,587) | 0.8533 | 0.0237 | 0.9088 |
+| TQ2_0+Q2_0, F32 emb, KV F32, FA off | C1 fp64 | 10 (8,587) | 0.8837 | 0.0142 | 0.9348 |
+| *noise floor:* PyTorch C1 fp32 (Inference2, `noise-floor-e03.out`) | C1 fp64 | 50 (34,265) | 0.8843 | 0.0148 | – |
+
+Position 0 (the same first token in every prompt, no attention mixing), F32 embedding: KL against the fp64
+reference **3.3e-13**, against the fp32 reference 0.140. A probe (`scripts/parity_pos0_probe.py`) shows why: PyTorch
+fp32 and fp64 agree on every int8 code at the first 10 of the 168 quantization points (7 per layer); at the 11th, the
+`o_proj` input of layer 1, one value lies 9e-7 from a .5 tie and they round it differently, after which up to ~4,000 codes per point differ and KL(fp64 ‖ fp32) =
+0.144. The new llama.cpp path, whose matmuls are exact integer sums, lands on the fp64 side (KL 2e-13). The old path
+at position 0 differs from the new one by KL 0.18.
+
+**Gate 0 verdict (parity half): FAIL** against D014 (top-1 ≥ 0.99, mean KL < 0.01): 0.852 / 0.0234 on the first 10
+prompts for the Gate 0 file, after the fix. What is left is not the runtime:
+
+1. The kernel is exact where exactness is checkable (codes; position 0 matches the fp64 C1 function to 3e-13; TQ1_0
+   and TQ2_0, two different kernel families, now give bit-identical logits).
+2. From the first attention step on, fp32-level differences (softmax, RoPE, norms, summation order) flip near-tie
+   codes, and this 608-step student turns each flip into a different quantization-noise realization. With an F32
+   embedding the new path sits at the PyTorch fp32-vs-fp64 noise floor (0.884 / 0.014 on 10 prompts, against
+   0.884 / 0.015 for the floor on 50): no fp32 implementation, PyTorch's own included, can meet the thresholds on this model. That is D026's first
+   branch: the student is too uncertain for a logit-parity gate (mean reference entropy 5.5 nats).
+3. The Q8_0 tied embedding adds about 0.009 mean KL on top (0.0234 vs 0.0142; position 0 alone: 0.56 vs 3e-13).
+4. The fix itself barely moves the pooled numbers (KL −7 %, top-1 unchanged on these 10 prompts): requantization
+   was a smaller error than the reference's own rounding sensitivity.
+
 ## Deviations from protocol
 
 - The protocol was written after the debugging runs above (same day, before any counted run).

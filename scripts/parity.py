@@ -18,6 +18,7 @@ import contextlib
 import fcntl
 import json
 import platform
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -35,13 +36,14 @@ def git(*args: str, cwd: Path = ROOT) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def provenance(cfg: dict, variant: dict) -> dict:
-    tree = ROOT / ("third_party/llama.cpp-tercel" if cfg["llama"]["tree"] == "tercel" else "third_party/llama.cpp")
+def provenance(cfg: dict, variant: dict, llama_dir: Path | None = None) -> dict:
+    tree = llama_dir or ROOT / ("third_party/llama.cpp-tercel" if cfg["llama"]["tree"] == "tercel" else "third_party/llama.cpp")
     dirty = bool(git("status", "--porcelain"))
     return {
         "date": time.strftime("%Y-%m-%d %H:%M:%S %z"),
         "tercel_commit": git("rev-parse", "--short", "HEAD") + (" dirty" if dirty else ""),
         "llama_tree": cfg["llama"]["tree"],
+        "llama_dir": str(tree.relative_to(ROOT) if tree.is_relative_to(ROOT) else tree),
         "llama_commit": git("rev-parse", "--short", "HEAD", cwd=tree),
         "llama_tree_dirty": bool(git("status", "--porcelain", "--untracked-files=no", cwd=tree)),
         "host": platform.node(),
@@ -105,6 +107,15 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=None, help="first N prompts only (smoke test; not for reported numbers)")
     ap.add_argument("--llama-threads", type=int, default=None,
                     help="override every variant's llama.cpp threads (recorded in the summary)")
+    ap.add_argument("--llama-dir", type=Path, default=None,
+                    help="another checkout of the llama.cpp tree (e.g. a fork worktree under development): run its "
+                         "build-cpu/bin/llama-logits-dump directly (CPU variants only; recorded in the provenance)")
+    ap.add_argument("--run-suffix", default="", help="appended to every run directory name (keeps other runs' results)")
+    ap.add_argument("--ref-threads", type=int, default=None,
+                    help="override the reference's torch threads (CPU; bit-invariant, D026; recorded in the summary)")
+    ap.add_argument("--llama-prefix", default="",
+                    help="command prepended to each llama.cpp process, e.g. its own memory-capped systemd scope "
+                         "(shell-split; recorded in the summary)")
     args = ap.parse_args()
 
     cfg = json.loads(args.config.read_text())
@@ -113,8 +124,11 @@ def main() -> None:
     shared = {(v.get("export", cfg["export"]), v.get("reference"), v.get("ref_act_quant", "per-token")) for v in variants.values()}
     if len(shared) != 1:
         raise ValueError(f"grouped variants must share export, reference and ref_act_quant; got {shared}")
+    llama_dir = args.llama_dir.resolve() if args.llama_dir else None
+    if llama_dir and any(v["backend"] != "cpu" for v in variants.values()):
+        raise ValueError("--llama-dir supports CPU variants only")
     first = variants[names[0]]
-    run_dirs = {n: ROOT / "runs/parity" / (n + (f"-limit{args.limit}" if args.limit else "")) for n in names}
+    run_dirs = {n: ROOT / "runs/parity" / (n + (f"-limit{args.limit}" if args.limit else "") + args.run_suffix) for n in names}
     for d in run_dirs.values():
         d.mkdir(parents=True, exist_ok=True)
     export = ROOT / first.get("export", cfg["export"])
@@ -137,12 +151,20 @@ def main() -> None:
         print("waiting for /tmp/tercel-gpu.lock ...", flush=True)
         fcntl.flock(gpu_lock, fcntl.LOCK_EX)
     if device == "cpu":
-        torch.set_num_threads(ref_cfg.get("threads", 16))
+        torch.set_num_threads(args.ref_threads or ref_cfg.get("threads", 16))
     if first.get("reference") == "hf":  # stock model sanity checks: plain HF Qwen2 as the reference
         from transformers import AutoModelForCausalLM
         model = AutoModelForCausalLM.from_pretrained(export, dtype=getattr(torch, ref_cfg["dtype"])).to(device).eval()
     else:
         model = load_ternary_v1(export, device=device, dtype=getattr(torch, ref_cfg["dtype"]))
+        if ref_cfg["dtype"] == "float64":
+            # the C1 math with fp64 rounding throughout, as in scripts/parity_noise_floor.py: fp64 weights and quantizer
+            import tercel.student.bitlinear as bl
+            from parity_noise_floor import act_quant_any_dtype
+            for mod in model.modules():
+                if isinstance(mod, bl.FrozenBitLinear):
+                    mod.dequantized_weight = (lambda m=mod: m.weight_codes.double() * m.weight_scale.double())
+            bl.act_quant_int8 = act_quant_any_dtype
     # diagnostics only: "none" turns the reference's per-token int8 activation quantizer into the identity
     ref_act_quant = first.get("ref_act_quant", "per-token")
     if ref_act_quant == "none":
@@ -160,9 +182,12 @@ def main() -> None:
         llamas = {}
         for n, v in variants.items():
             lc = lcs[n]
+            tool = ([str(llama_dir / "build-cpu/bin/llama-logits-dump")] if llama_dir else
+                    [str(ROOT / "scripts/llama.sh"), "--tree", lc["tree"], "--backend", v["backend"], "llama-logits-dump"])
             llamas[n] = stack.enter_context(LlamaLogits(
                 ggufs[n][0], tree=lc["tree"], backend=v["backend"], ctx=lc["ctx"], batch=lc["batch"],
                 ubatch=lc["ubatch"], threads=lc["threads"], log_path=run_dirs[n] / "llama.log",
+                exe=shlex.split(args.llama_prefix) + tool,
                 extra_args=["-ctk", lc["cache_type"], "-ctv", lc["cache_type"], "-fa", lc["flash_attn"],
                             *[a for kv in lc.get("override_kv", []) for a in ("--override-kv", kv)]]))
         for i, p in enumerate(prompts):
@@ -170,7 +195,12 @@ def main() -> None:
             for llama in llamas.values():  # llama.cpp evaluates while the reference runs
                 llama.send(ids)
             with torch.no_grad():
-                ref = model(torch.tensor([ids], device=device)).logits[0].float()
+                if ref_cfg["dtype"] == "float64":  # fp64 logits of a long prompt do not fit next to the rest: lm_head in chunks
+                    h = model.model(torch.tensor([ids], device=device)).last_hidden_state[0]
+                    ref = torch.cat([model.lm_head(h[j : j + 512]).float() for j in range(0, len(ids), 512)])
+                    del h
+                else:
+                    ref = model(torch.tensor([ids], device=device)).logits[0].float()
             n = len(ids)
             # positions whose next token is a middle token (or the closing <|endoftext|>)
             is_mid = np.zeros(n, dtype=bool)
@@ -201,7 +231,8 @@ def main() -> None:
         np.savez_compressed(run_dirs[name] / "positions.npz", **arr)
         gguf, gguf_sha = ggufs[name]
         summary = {"variant": name, "group": names, "n_prompts": len(prompts),
-                   "provenance": {**provenance(cfg, variants[name]), "llama": lcs[name]},
+                   "provenance": {**provenance(cfg, variants[name], llama_dir), "llama": lcs[name],
+                                  "reference": {**ref_cfg, "threads": torch.get_num_threads()}, "llama_prefix": args.llama_prefix},
                    "gguf_sha256": gguf_sha, "gguf_sha256_on_disk_after_run": direct_sha256(gguf),
                    "wall_s": wall, "all": summarize(*(arr[k] for k in keys), thresholds=th),
                    "middle_only": summarize(*(arr[k][arr["is_middle"]] for k in keys))}

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -53,7 +54,13 @@ def main() -> None:
     ap.add_argument("--gguf", type=Path, required=True, help="stock Qwen2.5-Coder-0.5B GGUF (any type)")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--threads", type=int, default=None, help="override the config's llama threads (recorded)")
+    ap.add_argument("--fork-dir", type=Path, default=FORK,
+                    help="fork checkout whose build-cpu/bin/llama-logits-dump is tested (default: the fork worktree)")
+    ap.add_argument("--run-suffix", default="", help="appended to the run directory name (keeps other runs' results)")
+    ap.add_argument("--llama-prefix", default="",
+                    help="command prepended to both llama.cpp processes, e.g. a memory-capped systemd scope (shell-split)")
     args = ap.parse_args()
+    fork_dir = args.fork_dir.resolve()
     cfg = json.loads(args.config.read_text())
     lc = {**cfg["llama"], **({"threads": args.threads} if args.threads else {})}
     prompts = [json.loads(l) for l in (ROOT / cfg["prompts"]).read_text().splitlines()]
@@ -64,7 +71,7 @@ def main() -> None:
     if sha_file.exists() and sha_file.read_text().split()[0] != gguf_sha:
         raise RuntimeError(f"{args.gguf}: on-disk sha256 {gguf_sha} != recorded {sha_file.read_text().split()[0]}")
     build_upstream_dump()
-    run_dir = ROOT / "runs/parity" / ("regression" + (f"-limit{args.limit}" if args.limit else ""))
+    run_dir = ROOT / "runs/parity" / ("regression" + (f"-limit{args.limit}" if args.limit else "") + args.run_suffix)
     run_dir.mkdir(parents=True, exist_ok=True)
 
     common = dict(ctx=lc["ctx"], batch=lc["batch"], ubatch=lc["ubatch"], threads=lc["threads"],
@@ -73,8 +80,10 @@ def main() -> None:
     max_abs = 0.0
     differing: list[str] = []
     t0 = time.time()
-    with LlamaLogits(args.gguf, exe=[str(UPSTREAM_DUMP)], log_path=run_dir / "upstream.log", **common) as up, \
-         LlamaLogits(args.gguf, tree="tercel", backend="cpu", log_path=run_dir / "fork.log", **common) as fork:
+    prefix = shlex.split(args.llama_prefix)
+    with LlamaLogits(args.gguf, exe=prefix + [str(UPSTREAM_DUMP)], log_path=run_dir / "upstream.log", **common) as up, \
+         LlamaLogits(args.gguf, exe=prefix + [str(fork_dir / "build-cpu/bin/llama-logits-dump")], log_path=run_dir / "fork.log",
+                     **common) as fork:
         for p in prompts:
             a, b = up(p["token_ids"]), fork(p["token_ids"])
             eq_rows = (a.view(np.uint32) == b.view(np.uint32)).all(axis=1)
@@ -88,8 +97,10 @@ def main() -> None:
         "gguf": str(args.gguf), "n_prompts": len(prompts), "n_positions": n_pos,
         "n_positions_bit_identical": n_equal_pos, "prompts_with_differences": differing, "max_abs_diff": max_abs,
         "pass": n_equal_pos == n_pos,
-        "upstream_commit": git(UPSTREAM, "rev-parse", "HEAD"), "fork_commit": git(FORK, "rev-parse", "HEAD"),
-        "fork_tree": git(FORK, "rev-parse", "HEAD^{tree}"), "llama": lc, "wall_s": round(time.time() - t0, 1),
+        "upstream_commit": git(UPSTREAM, "rev-parse", "HEAD"), "fork_dir": str(fork_dir),
+        "fork_commit": git(fork_dir, "rev-parse", "HEAD"), "fork_tree": git(fork_dir, "rev-parse", "HEAD^{tree}"),
+        "fork_tree_dirty": bool(git(fork_dir, "status", "--porcelain", "--untracked-files=no")),
+        "llama": lc, "llama_prefix": args.llama_prefix, "wall_s": round(time.time() - t0, 1),
         "gguf_sha256": gguf_sha, "gguf_sha256_on_disk_after_run": direct_sha256(args.gguf),
         "upstream_dump_sha256": direct_sha256(UPSTREAM_DUMP),
     }
