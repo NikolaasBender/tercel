@@ -228,14 +228,22 @@ def score_editor_item(client: Any, item: dict[str, Any], mode: str) -> dict[str,
 
 
 def run_editor_items(model: str, items: list[dict[str, Any]], modes: list[str], out_dir: Path,
-                     parallel: int = 0, extra: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
+                     parallel: int = 0, extra: dict[str, Any] | None = None, ctx: int = 0,
+                     threads: int = 0) -> dict[str, list[dict[str, Any]]]:
+    """Score editor-shaped items on one llama-server. ``ctx``/``threads`` override the config's context size and
+    add ``-t/-tb`` (CPU runs). Finished items are appended to ``items-<mode>.partial.jsonl`` as they complete, so
+    a killed run resumes where it stopped; the ordered ``items-<mode>.jsonl`` is written when a mode finishes."""
+    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     from tercel.eval.client import LlamaServer
 
     cfg = load_cfg()
     parallel = parallel or cfg["server"]["quality"]["parallel"]
-    srv_args, ctx = server_args(cfg, "quality", parallel=parallel)
+    srv_args, cfg_ctx = server_args(cfg, "quality", parallel=parallel)
+    ctx = ctx or cfg_ctx
+    if threads:
+        srv_args = [*srv_args, "-t", str(threads), "-tb", str(threads)]
     out_dir.mkdir(parents=True, exist_ok=True)
     prov = provenance(model, srv_args, ctx, extra={**(extra or {}), "n_items": len(items), "modes": modes})
     results: dict[str, list[dict[str, Any]]] = {}
@@ -243,9 +251,29 @@ def run_editor_items(model: str, items: list[dict[str, Any]], modes: list[str], 
         props = srv.client.props()
         prov["server_props"] = {k: props.get(k) for k in ("build_info", "model_path", "n_ctx", "total_slots")}
         for mode in modes:
-            with ThreadPoolExecutor(parallel) as pool:
-                results[mode] = list(pool.map(lambda it: score_editor_item(srv.client, it, mode), items))
+            part = out_dir / f"items-{mode}.partial.jsonl"
+            done = {}
+            if part.exists():  # a line cut by a kill is dropped and its item redone
+                for line in part.read_text(encoding="utf-8").splitlines():
+                    try:
+                        r = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    done[r["id"]] = r
+            lock = threading.Lock()
+            with open(part, "a", encoding="utf-8") as f:
+                def one(it: dict[str, Any]) -> dict[str, Any]:
+                    if it["id"] in done:
+                        return done[it["id"]]
+                    rec = score_editor_item(srv.client, it, mode)
+                    with lock:
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                        f.flush()
+                    return rec
+                with ThreadPoolExecutor(parallel) as pool:
+                    results[mode] = list(pool.map(one, items))
             write_jsonl(out_dir / f"items-{mode}.jsonl", results[mode])
+            part.unlink()
     (out_dir / "provenance.json").write_text(json.dumps(prov, indent=1) + "\n")
     return results
 

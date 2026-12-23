@@ -25,7 +25,7 @@
     <a href="https://github.com/NikolaasBender/tercel/tree/main/docs/journal">Journal</a>
     <a href="https://github.com/NikolaasBender/tercel/blob/main/paper/claims.md">Claims</a>
   </nav>
-  <p class="status"><span class="dot"></span> Phase 0 &amp; 1 · RAM fault fixed, results being regenerated · Gate 0 parity and SAFIM baselines running · updated 2026-12-22</p>
+  <p class="status"><span class="dot"></span> Phase 0 &amp; 1 done · Gate 0 passed · Phase 2 (teacher) starting · updated 2026-12-23</p>
 </header>
 
 <main>
@@ -65,10 +65,10 @@
   <h2>Roadmap</h2>
   <p>Deployment gets proven before any training. Gate 1 decides whether a warm-up is needed.</p>
   <ol class="phases">
-    <li class="next"><b>Phase 0 · prove the pipeline</b><span>Eval harness (SAFIM, Real-FIM-Eval, own-repo, abstain), baselines, XPS latency, llama.cpp graph for Qwen2 with SubLN and ternary weights, PyTorch↔GGUF parity.</span></li>
-    <li class="next"><b>Phase 1 · data</b><span>~1.5B tokens of AST-masked FIM code, formatted exactly like llama-server <code>/infill</code> requests, 5–10% abstain examples, no Codeforces.</span></li>
-    <li class="gate"><b>Gate 0</b><span>A ternary student serves <code>/infill</code> on the laptop (passed: 249.6 MB, 89.5 tok/s); top-1 agreement ≥ 99%, mean KL &lt; 0.01 against PyTorch, judged on a briefly trained student (pending).</span></li>
-    <li><b>Phase 2 · teacher</b><span>bf16 AST-FIM fine-tune of the 0.5B model, kept only if it beats the stock model on SAFIM.</span></li>
+    <li><b>Phase 0 · prove the pipeline ✓</b><span>Eval harness (SAFIM, Real-FIM-Eval, own-repo, abstain), baselines (Q4_K_M: SAFIM 39.0, own-repo EM 24.0, 2.05 s to suggestion), laptop latency, llama.cpp graph for Qwen2 with SubLN and ternary weights, an exact per-row int8 path and a VNNI GEMM for prompt processing.</span></li>
+    <li><b>Phase 1 · data ✓</b><span>3.5B tokens of AST-masked FIM code from The Stack, formatted exactly like llama-server <code>/infill</code> requests (8 ring chunks), 7% abstain examples, competitive-programming code removed, decontaminated against every eval set.</span></li>
+    <li class="gate"><b>Gate 0 ✓</b><span>The ternary student serves <code>/infill</code> on the laptop. Its logits are within 1.78× of PyTorch's own fp32-vs-fp64 KL noise floor (mean KL 0.0027).</span></li>
+    <li class="next"><b>Phase 2 · teacher</b><span>bf16 AST-FIM fine-tune of the 0.5B model, kept only if it beats the stock model on SAFIM.</span></li>
     <li><b>Phase 3 · student surgery</b><span>BitLinear on q, k, v, o, gate, up, down; SubLN before o_proj and down_proj; ternary codes exported directly.</span></li>
     <li><b>Phase 4 · distillation</b><span>L = L<sub>CE</sub> + λL<sub>LD</sub> + γL<sub>AD</sub> with chunked losses, over 0.5–1B tokens, with flip-rate tracking.</span></li>
     <li class="gate"><b>Gate 1</b><span>Student within ~2 SAFIM points of the teacher? Pass → Phase 6. Fail → Phase 5.</span></li>

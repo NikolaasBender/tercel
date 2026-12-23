@@ -1,6 +1,6 @@
 # E04: Parity of PyTorch fake-quant and llama.cpp logits (Gate 0)
 
-- **Status:** running (post-fix, 2026-12-22). Regression **passed** (bit-identical). Gate 0 parity runs on the E03 student in progress (`runs/inference2/chain-e04b.sh`); **Gate 0 verdict not yet decided**. Serving half passed (pre-fix dummy; see Results).
+- **Status:** **done: Gate 0 passed** under the relative-KL rule ([D033](../decisions.md#d033-gate-0-parity-relative-kl-replaces-the-absolute-top-1-threshold)), on the E16 one-hour student, 2026-12-23. Regression passed (bit-identical). Serving passed on both machines.
 - **Phase:** 0 ([plan](../plan.md#phase-0-prove-the-pipeline-week-1))
 - **Paper:** deployment pipeline; parity tolerance for BitDistill students in llama.cpp
 
@@ -222,6 +222,18 @@ prompts for the Gate 0 file, after the fix. What is left is not the runtime:
 3. The Q8_0 tied embedding adds about 0.009 mean KL on top (0.0234 vs 0.0142; position 0 alone: 0.56 vs 3e-13).
 4. The fix itself barely moves the pooled numbers (KL −7 %, top-1 unchanged on these 10 prompts): requantization
    was a smaller error than the reference's own rounding sensitivity.
+
+### Gate 0 verdict (D033 relative KL), E16 one-hour student (2026-12-23)
+
+Student: E16 export `student-ternary-v1-t3600s` (lr 1e-4 on the FIM distill shards, 1,296 steps, 21.2M tokens, model sha `c5c2cca0…`). Fork `10a613c56` with the per-row int8 path, CPU, 4 llama.cpp threads, Gate 0 settings. Prompts: the first 20 parity prompts (17,014 positions), the same ones the E16 noise floor used. Run by the parent with `scripts/parity.py --variant e16-t3600-tq2_0-q8emb-cpu e16-t3600-tq2_0-f32emb-cpu --limit 20` (log `runs/parity/gate0-e16-t3600-limit20.out`).
+
+| Comparison | mean KL | ratio to floor | p99 KL | top-1 | top-1 where margin ≥ 0.1 |
+| --- | --- | --- | --- | --- | --- |
+| PyTorch fp32 vs fp64 (noise floor, E16) | 0.00150 | 1.00 | – | 0.971 | 0.996 |
+| llama.cpp TQ2\_0+Q2\_0, **Q8\_0 embedding (deployment GGUF)** | **0.00266** | **1.78** | 0.0071 | 0.961 | 0.992 |
+| llama.cpp TQ2\_0+Q2\_0, F32 embedding | 0.00191 | 1.28 | 0.0052 | 0.968 | 0.995 |
+
+**Verdict: PASS.** For the deployment GGUF, mean KL is 0.00266 (< 0.01) and 1.78× the floor (≤ 3×). `parity.py`'s own `pass` field still applies the superseded D014 top-1 rule and says false; under D033 that number is a diagnostic. The Q8\_0 embedding accounts for most of the gap above the floor (1.78× against 1.28× with F32).
 
 ## Deviations from protocol
 

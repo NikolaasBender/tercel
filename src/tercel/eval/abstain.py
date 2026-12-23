@@ -324,7 +324,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     variant = "" if items_file == acfg["items_file"] else f"-ring{args.ring_chunks}"
     out_dir = REPO_ROOT / "runs" / "abstain" / f"{args.name}{variant}-{args.subset}"
     res = run_editor_items(args.model, items, args.modes, out_dir, parallel=args.parallel,
-                           extra={"set": Path(items_file).stem, "subset": args.subset})
+                           extra={"set": Path(items_file).stem, "subset": args.subset}, ctx=args.ctx, threads=args.threads)
     by_id = {it["id"]: it for it in items}
     summary = {m: summarize(rows, by_id) for m, rows in res.items()}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
@@ -346,6 +346,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--parallel", type=int, default=0, help="server slots and requests in flight (default: config)")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--ring-chunks", type=int, default=0, help="run the E15 variant built with this ring size")
+    p.add_argument("--ctx", type=int, default=0, help="server context size (default: config)")
+    p.add_argument("--threads", type=int, default=0, help="llama-server -t/-tb (CPU build)")
     args = ap.parse_args(argv)
     {"build": cmd_build, "fast": cmd_fast, "run": cmd_run}[args.cmd](args)
 
