@@ -1,0 +1,34 @@
+# E16 (docs/experiments/E16-parity-noise-floor.md): longer distillation for a less uncertain Gate 0 student,
+# on real FIM data: the first 16 shards of data/shards/distill (manifest sha 34a9c0ee…; 31,063 rows of 4,096 tokens,
+# ~127M token slots, sha256-verified on load), whole rows in a seeded shuffled order, labels = next REAL token.
+# seq 4096 x micro-batch 4 (16,384 tokens/step, as d2048_mb8; E03 measured 4096x4 at 13.99 GiB reserved).
+# lr 1e-4 constant, up to 4 h, exports at 1, 15, 30, 60, 120, 180 min of timed training and at the end
+# (each written twice, hashes must match). Early stop: touch runs/e16/bench_e16_fim_lr1e-4/e16_fim_lr1e-4/STOP.
+# Run: runs/e16/launch.sh configs/bench_e16_fim_lr1e-4.toml   (flock + systemd-run scope MemoryMax=12G, --runs-dir runs/e16)
+
+[[run]]
+name = "e16_fim_lr1e-4"
+mode = "distill"
+seq_len = 4096
+micro_batch = 4
+grad_accum = 1
+grad_ckpt = true
+ckpt_every_n_layers = 1
+chunk = 1024
+lam = 1.0
+gamma = 1000.0
+tau = 5.0
+ad_layer = -1
+ad_window = 1024
+lr = 1e-4
+weight_decay = 0.0
+betas = [0.9, 0.95]
+warmup_steps = 5
+duration_s = 14400.0
+flip_every = 100
+compile = false
+seed = 0
+export = true
+export_at_s = [60.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0]
+shards = "data/shards/distill"
+n_shards = 16
