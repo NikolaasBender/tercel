@@ -143,7 +143,8 @@ gate/up, down) when every weight in it is TQ1_0/TQ2_0/Q2_0/PTQ1_0 and lives in h
 fake quantization is skipped. Anything else (weights on a GPU, F32 GGUFs, other types) keeps the in-graph
 fake quantization. Because the parameter changes the result, `ggml_backend_dev_supports_op` refuses it on every
 non-CPU device: such a matmul is never offloaded and never computed without the quantization. Inside the CPU
-backend it takes only the `vec_dot` path (no tiled, llamafile or extra-buffer kernel). Models without
+backend it takes only the `vec_dot` path (no tiled, llamafile or extra-buffer kernel), or, for prompt batches of
+TQ2_0/Q2_0 on x86, the int8 GEMM of Decision 3c, which returns the same bits. Models without
 `qwen2.activation_int8_per_token` build the same graph as before (E04 regression).
 
 **Why this design.** Alternatives considered:
@@ -164,6 +165,81 @@ precision fields that only grant permissions), GPU implementations (not written:
 activations into block formats of their own, so the same treatment would be needed there; until then GPU-resident
 ternary weights keep the in-graph emulation), and whether the BitNet graph should use it too.
 Results: [E04 "kernel fix"](experiments/E04-parity.md#kernel-fix-exact-per-token-int8-activations-on-the-cpu-2026-12-23).
+
+## Decision 3c: an int8 GEMM for ternary prompt batches on x86 (patch 0007)
+
+**Problem.** With the per-row path the student processed prompts 24% slower than 0.5B Q4\_K\_M on the laptop
+(D030; it generates 22% faster). A per-op profile of `llama-bench` pp512 on the laptop (4 threads) put 89% of the
+graph time in the ternary matmuls: `vec_dot` computes one dot product at a time and re-unpacks the 2-bit weights for
+every token, ~100 GMAC/s on 4 cores. Q4\_K\_M's prompt batches instead go through llamafile's sgemm (its Q5\_0
+gate/up, since 896-wide rows cannot be K-quants) and upstream's tiled K-quant GEMM (`ggml-cpu/tiled/`); neither takes
+a ternary type, and neither may take the per-row op (its result is defined by the per-row codes).
+
+**What the fork does.** `ggml-cpu/act-i8-gemm.c`, called from `ggml_compute_forward_mul_mat` when the per-row op is
+set, src0 is TQ2_0 or Q2_0, src1 has ≥ 4 rows (`GGML_ACT_I8_GEMM_MIN_TOK`), src1/dst are 2-D, and the build has AVX2:
+
+1. **Activations.** Each src1 row becomes its int8 codes followed by their int32 sum (vectorized
+   `quantize_row_i8_per_row`: the row max is exact in any order, the scale is the same scalar expression, codes
+   round half to even and clamp before conversion, so the codes are identical; 0.16–0.21 ns per element on one
+   laptop core, against 1.1 for the scalar loop).
+2. **Weights.** Each thread unpacks a panel of 32 weight rows into unsigned codes `c = w + 1 ∈ {0..3}`, group-major:
+   for every 4 consecutive k, the 32 rows' 4 codes as 32 dwords (128 bytes). A row's dwords for 16 (zmm) or 8
+   (ymm) consecutive groups are built in one register (Q2_0: one byte per group, spread by shifts; TQ2_0: the
+   dword at `qs + 32h + 4m` shifted by `2l`), then a 16×16 / 8×8 dword transpose in registers writes whole
+   group pieces. ~1–4 µs per panel, under 2% of the panel's GEMM at 512 tokens.
+3. **Tile.** Two zmm of panel rows × 8 src1 rows = 16 int32 accumulators; per group of 4 k: two panel loads, eight
+   `vpbroadcastd` of the src1 rows' 4 codes, sixteen `vpdpbusd` (u8 codes × s8 activations). The accumulator then
+   holds `Σ c·q = Σ w·q + Σ q`; subtracting the row's code sum gives `Σ w·q`. No horizontal reductions: one
+   accumulator lane is one output row, and the 32 outputs of a src1 row are contiguous floats. AVX2 builds use
+   two ymm × 4 rows with `pmaddubsw` + `pmaddwd` (no int16 saturation: |c·q| pair sums ≤ 768), or AVX-VNNI.
+   GCC copied the accumulator of `_mm512_dpbusd_epi32` on every call (the destination is also a source) and spilled
+   to the stack; the tile uses an in-place inline-asm `vpdpbusd` under GCC/clang. Single core: 285 GMAC/s, i.e.
+   64 int8 MAC per cycle, the VNNI peak.
+4. **Epilogue.** `float(Σ w·q)`, times the tensor scale (if it is a single value), times the row scale `g/127`: the
+   same two fp32 multiplications, in the same order, as the scale pass that follows `vec_dot` (otherwise that pass
+   runs as before).
+5. **Scheduling.** Chunks are panels × blocks of src1 rows, taken from the shared chunk counter; src1 is split only
+   while there are fewer than 4 chunks per thread (k/v projections have only 4 panels), because each chunk
+   unpacks its panel.
+
+**Why the results are the same bits.** For the converter's ternary-v1 files every TQ2_0/Q2_0 block scale is 1, or 0
+for all-zero blocks, and the per-row activations are int8 with block scale 1. Then each `vec_dot` returns the exact
+integer `Σ w·q` (all its partial sums are integers below 2²⁴, exact in fp32, so their order does not matter), and the
+GEMM computes the same integer in int32 and applies the same fp32 multiplications. Blocks with scale 0 are packed
+as zero weights (`vec_dot` multiplies their sum by 0). A block scale outside {0, 1} is seen while packing; the whole
+matmul is then recomputed on the `vec_dot` path, so a file with real block scales gets exactly the old result.
+Checks: a unit test against an int64 reference and against the same rows computed alone (`vec_dot`), and
+full-vocabulary logits of whole prompts, gemm vs per-row build ([E17](experiments/E17-ternary-pp-kernels.md)).
+
+**Result** ([E17](experiments/E17-ternary-pp-kernels.md), laptop, 4 threads, same session): student pp512
+1390 / 1309 tok/s (two rounds) against 301 / 308 on the per-row path and 471 / 460 for 0.5B Q4\_K\_M, i.e. 2.8–3.0×
+Q4\_K\_M; 3.1–3.9× at 8 threads. Generation is unchanged code (one src1 row stays on `vec_dot`).
+
+**Alternatives considered.**
+
+- *Repack TQ2_0/Q2_0 at load time* (an extra buffer type, like `repack.cpp`'s Q4_0x8): saves the per-chunk
+  unpack, which is already under 2% at prompt-batch sizes, but needs the extra-buffer machinery for a type whose
+  matmul semantics depend on an op parameter, and keeps a second weight copy (or replaces mmap'd data).
+- *Dot-product layout* (rows × tokens of 64-k vectors, horizontal sums at the end): no weight transpose, but the
+  reductions cost ~14% at K = 896 and the outputs need a transpose.
+- *Tokens in the vector lanes, weights broadcast*: the activations would need the transpose instead, and the
+  outputs land column-wise in dst (strided stores).
+- *llamafile tinyBLAS / upstream's tiled GEMM*: both are built around per-block scales (fp16/fp32 multiplies inside
+  the K loop); with scale-1 blocks that work is pure overhead, and the per-row codes would have to be fed in as
+  Q8_0/Q8_K blocks.
+- *LUT kernels (T-MAC, bitnet.cpp TL1/TL2)*: their gain is in memory-bound generation; for prompt batches the
+  laptop is compute-bound, where `vpdpbusd` at 64 MAC/cycle is the ceiling for int8 activations.
+
+**What is left** (laptop pp512 at 4 threads): the ternary matmuls now take ~60% of the graph time at the VNNI
+peak; flash attention ~24% (the same 360 ms per 4 runs as Q4\_K\_M: same attention shape), RMS norm ~8% (the
+student has 4 norms per layer including the 4,864-wide FFN SubLN; ggml sums squares in double, sequentially, and
+changing that order would change stock models' results), SwiGLU ~5%. q/k/v and gate/up each quantize the same input
+again (~1% now). Faster prompt processing from here means attention and the norms, which are shared with stock
+models and upstream's to change.
+
+Open for upstream: ARM (`sdot`/`i8mm` tiles), AMX, a generic non-AVX2 version (today `vec_dot` everywhere else);
+TQ1_0/PTQ1_0 (only the unpack differs); whether the GEMM should also serve plain TQ2_0 models without the per-row
+op (it would need per-block scales).
 
 ## Getting full logits out of llama.cpp
 

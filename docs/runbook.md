@@ -75,6 +75,11 @@ flock ~/tercel/laptop.lock ~/tercel/third_party/llama.cpp/build/bin/llama-server
 - Upstream checkout: `git clone https://github.com/ggml-org/llama.cpp ~/tercel/third_party/llama.cpp && git checkout <SHA>`.
 - Fork on the laptop: the patch series is applied with `git am` on a branch of the same checkout
   (`git worktree add ../llama.cpp-tercel <SHA> && git -C ../llama.cpp-tercel am <patches>`), then built the same way.
+  Three fork worktrees exist there since 2026-12-23 ([E17](experiments/E17-ternary-pp-kernels.md)), each with its own
+  `build/`: `llama.cpp-tercel` (patches 0001–0004, the pre-per-row path), `llama.cpp-tercel-rowq` (0001–0006, branch
+  `tercel/rowq`) and `llama.cpp-tercel-pp` (0001–0007, branch `tercel/pp`, the int8 GEMM for ternary prompt batches).
+  Use `llama.cpp-tercel-pp` for anything that loads a ternary student; check `git rev-parse HEAD^{tree}` against the
+  workstation fork branch after applying patches.
 - Take `~/tercel/laptop.lock` around anything CPU-heavy (builds, benchmarks, eval runs). Latency is only
   valid with the laptop otherwise idle.
 
