@@ -389,3 +389,33 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - The fast-subset estimates fall within 1.4 SE of the full scores, with an SE on the average of 1.2–1.3 points. The ranking is preserved, except that bf16 and Q8\_0 (0.08 apart on the full set) swap in `infill`.
   - Q4\_K\_M − bf16 on the same items: −1.69 [−2.76, −0.62] (`infill`), −0.90 [−2.00, +0.20] (`standard`).
   - Our `standard`-mode bf16 average (38.52) is 1.2–2.0 above published bf16 figures. Our 1.5B Q4\_K\_M (52.65) matches SRI-Coder's bf16 (52.1).
+
+## D032 Ring buffer: 8 chunks standard, 2–32 supported
+
+- **Date:** 2026-12-23
+- **Context:** E15 on 0.5B Q4\_K\_M. Median time to suggestion was 1.67 / 2.05 / 2.57 s at 4 / 8 / 16 chunks, with own-repo EM 24.38 / 24.00 / 26.00 (8 → 4: +0.4, CI −1.0 to +1.8; 16 → 8: −2.0, CI 0.3–3.7). On mobile and laptop hardware, memory is the tight constraint.
+- **Decision** (Nick): the tercel preset stays at **8 chunks** (D021), and the supported range is **2 to 32 chunks** as a user option. The default aims low, for memory, while keeping options open. Nick reads 4 chunks as performing about as well as 16. On the measured data, 4 matches 8 and 16 is about 2 EM points better than both.
+- **Consequences:**
+  - E15 gains arms at 2 and 32 chunks (latency on the laptop; quality on the workstation, with own-repo and abstain sets built at 2 and 32). A 32-chunk prompt is about 13k tokens, within the eval servers' 16k context.
+  - **Training coverage:** the shards train on rings of 0–8 chunks in 4,096-token sequences. Rings above 8 are outside the training distribution, so 16 and 32 are untrained extrapolation for the student; E15's student arms measure what that costs.
+  - The llama.vscode preset (Phase 6) documents the range.
+
+## D033 Gate 0 parity: relative KL replaces the absolute top-1 threshold
+
+- **Date:** 2026-12-23
+- **Context:** D014 set top-1 ≥ 0.99 and mean KL < 0.01. E16 showed that even PyTorch fp32 against fp64, on the same student, plateaus at top-1 about 0.97, while KL stays near 0.0015. The disagreements are near-ties: on positions with a margin of at least 0.1 (about 91% of positions), agreement is 0.996–1.0. No implementation can pass the absolute top-1 bar.
+- **Decision** (Nick: "relative KL is the move; the human will always be there to correct little problems"):
+  - **Pass rule:** Gate 0's parity half passes when llama.cpp's mean KL against the PyTorch fp32 reference is **< 0.01** and **≤ 3×** PyTorch's own fp32-vs-fp64 mean KL on the same prompts.
+  - **Why 3×:** room for the Q8\_0 tied embedding, which measured about 1.6× the floor on the E03 student.
+  - **Diagnostics only, no longer gating:** top-1, top-1 where the margin is ≥ 0.1, and p99 KL are still reported.
+  - **Settings:** measured on the deployment GGUF (TQ2\_0+Q2\_0, Q8\_0 embedding, per-row int8 path) with Gate 0 llama settings, over the same prompts as the floor.
+- **Consequences:** this is a deviation from the pre-registered D014 and C06; C06 is restated in relative form, and the paper reports both forms. The absolute top-1 rule's failure is itself a finding: logit parity gates for low-bit models need a noise-floor reference (C14, E16).
+
+## D034 Gate 0 closed by decision; Phase 2 starts now
+
+- **Date:** 2026-12-23
+- **Decision** (Nick: "let Gate 0 go, let's send and see if stuff works"): Gate 0 is closed, with no further checks required before Phase 2.
+  - **Serving half:** passed. The ternary student serves `/infill` on the laptop.
+  - **Parity half:** judged by D033. The measurement on the E16 one-hour student is recorded on E04 when it lands, and doesn't block anything.
+  - **Phase 2 (teacher)** starts as soon as E16 releases the GPU. The teacher LR sweep is E05; the full fine-tune is E06.
+- **Consequences:** overrides the plan's "nothing trains until Gate 0 passes" ordering (D030 asked for this sign-off). If parity under D033 later fails on a properly distilled student, the fix goes into the fork (as with Kernel's per-row path) before Phase 6. It doesn't stop training.
