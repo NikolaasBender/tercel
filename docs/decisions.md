@@ -449,3 +449,22 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Laptop:** ternary runs, E12 included, use the `llama.cpp-tercel-pp` worktree build.
 - **Open:** the end-to-end AVX-512 logits comparison on the laptop stopped at 130/200 prompts (per-row pass only) when the laptop went offline. Run `runs/kernel2/laptop_hash.sh` when it's back; E12 depends on it.
 - **Consequences:** D030 is amended. Prompt processing no longer threatens C04; the remaining C04 risk is E12's back-to-back time-to-suggestion with a trained student. C17 holds only for stock kernels; C18 records the new result. Further speed-ups would come from upstream code shared with Q4\_K\_M: flash attention (~24% of pp512), RMS norm (~8%) and SwiGLU (~5%).
+
+## D037 Teacher LR 5e-6 (E05); track L2R CE as the forgetting signal; fine-tune budget 1.36B tokens/day
+
+- **Date:** 2026-12-23
+- **Evidence (E05, Teacher):** 50M tokens per arm, same seed and data order. Each arm is paired against stock bf16 on the 1,060-item SAFIM fast subset (infill) and own-repo-v2.
+  - **SAFIM avg(b,c,a):** 5e-6 **+3.39 [+1.41, +5.37]**; 1e-5 +2.30; 2e-5 +0.66; 5e-5 −3.78.
+  - **val CE (FIM / L2R):** 0.778 / 0.938 at 5e-6, against stock 0.924 / 0.951. Higher rates raise L2R CE: 0.956, 0.997, 1.138.
+  - **Own-repo EM:** 5e-6 is +3.75 (31.25 vs 27.50).
+  - **Picking 5e-6 over 1e-5:** the gap is +1.09 [−0.13, +2.31], under 2 points, so the pre-registered tie-breaks (val CE, then own-repo) decided; both favour 5e-6. The 5e-6 arm was a deviation logged before the run (the optimum was at the sweep edge).
+- **Decision:**
+  1. E06 trains at **lr 5e-6**.
+  2. Every training run reports validation CE separately for FIM and L2R targets. L2R CE is the early forgetting signal; 70% of targets are L2R.
+  3. **Planning budget for fine-tuning:** about 1.36B tokens/day, from 15.2–16.1k tok/s with `flex_attention` and per-example attention reset (micro-batch of one 4,096-token row, 8 rows per step). This replaces D025's 885M. SDPA ran at 10.8k tok/s.
+- **Also:** in transformers 5.27, `use_cache` left on silently skips the per-example attention reset. The trainer passes `use_cache=False`, and a test covers it.
+- **Open:** the optimum may be below 5e-6, which is the sweep edge again. That's a possible later ablation, not run now.
+- **Consequences:**
+  - **Cost seen in every arm:** own-repo suppression rises 1.1–2.6 points against stock; E06 must report it.
+  - **Phase 4:** distillation should also report FIM and L2R validation CE separately.
+  - **Shared build-cuda:** E06 uses it until its final evals finish (about 23:00 EST), so D036's rebuild waits until then.

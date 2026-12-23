@@ -8,8 +8,8 @@ Planned from [plan.md](../plan.md) on 2026-12-20. To start one, copy [_template.
 | [E02](E02-latency.md) | 0 | Latency baseline on the laptop: median time to suggestion in llama.vscode | Latency criterion | **done**. Reference at the tercel preset (8 chunks): Q4\_K\_M **2.05 s**, Q8\_0 2.09 s, bf16 2.23 s, 1.5B 3.38 s median. As shipped (16 chunks): 2.57 / 2.70 / 3.02 / 4.03 s |
 | [E03](E03-throughput.md) | 0 | 3090 throughput: student + teacher, tokens/s and VRAM | Replaces the budget estimates | **done** (post-fix 2026-12-22): distillation 5,490 tok/s (474M/day) over 30 min, 13.99 GiB reserved; fine-tune 10,246 tok/s (885M/day). Student exported for E04 (sha `ebc34d86…`) |
 | [E04](E04-parity.md) | 0 | Parity: PyTorch fake-quant against GGUF logits (D033 relative KL: mean KL < 0.01 and ≤ 3× the fp32-vs-fp64 floor) | **Gate 0** | **passed** (2026-12-23): deployment GGUF at KL 0.00266 = 1.78× the floor (E16 one-hour student, 20 prompts); serving passed on both machines |
-| E05 | 2 | Teacher LR sweep, 50M tokens each: 1e-5, 2e-5, 5e-5 | Teacher LR | planned |
-| E06 | 2 | Teacher full fine-tune, 300–500M tokens; compared with stock on SAFIM | Keep `teacher-0.5b-sft` or the stock model | planned |
+| [E05](E05-teacher-lr-sweep.md) | 2 | Teacher LR sweep, 50M tokens each: 5e-6 (added), 1e-5, 2e-5, 5e-5 | Teacher LR | **done**: **5e-6** (D037). Fast SAFIM +3.39 [+1.41, +5.37] vs stock, own-repo EM +3.75; lower LR is better on every metric |
+| [E06](E06-teacher-finetune.md) | 2 | Teacher full fine-tune, 500M tokens at lr 5e-6; compared with stock on full SAFIM, Real-FIM, own-repo, abstain | Keep `teacher-0.5b-sft` or the stock model | **running** since 10:21 EST, 16k tok/s; final evals expected around 22:00–23:00 EST |
 | E07 | 4 | Distillation LR sweep at the last layer, 50M tokens each: 5e-5, 1e-4, 3e-4 | Student LR | planned |
 | E08 | 4 | Attention-distillation layer sweep over the last 3–4 layers | AD layer | planned |
 | E09 | 4 | Loss on all tokens against loss on the middle span only | Loss mask | planned |
