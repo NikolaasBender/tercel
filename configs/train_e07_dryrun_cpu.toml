@@ -1,0 +1,44 @@
+# E07 wiring dry run on CPU (docs/experiments/E07-distill-lr-sweep.md, "Dry run"): the real 0.5B student and stock
+# teacher, 2 optimizer steps of 2 x 256-token rows, one checkpoint with val, ternary-v1 export and GGUF conversion.
+# Not a result. The 256-token splits are built from the first distill/val shard (examples of 32-256 tokens, repacked);
+# the command that builds them is in docs/journal/worklogs/2026-12-23-Distill.md. CPU bf16 autocast is very slow on the
+# 3950X (no bf16 instructions: backward matmuls ~100x slower than fp32), hence the tiny rows.
+# CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 \
+#   uv run python -m tercel.train.distill configs/train_e07_dryrun_cpu.toml
+[run]
+name = "e07-dryrun-cpu"
+out_dir = "runs/e07/dryrun/run"
+teacher = "Qwen/Qwen2.5-Coder-0.5B"
+student_init = ""
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "runs/e07/dryrun/shards/train"
+val_split = "runs/e07/dryrun/shards/val"
+seed = 0
+lr = 1e-4
+min_lr_ratio = 0.1
+warmup_steps = 1
+total_tokens = 1024
+micro_batch = 1
+grad_accum = 2
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+lam = 1.0
+gamma = 1000.0
+tau = 5.0
+ad_layer = -1
+ad_window = 128
+chunk = 1024
+grad_ckpt = true
+ckpt_every_n_layers = 1
+flip_every = 1
+ckpt_every_tokens = 1024
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "sdpa"  # FlexAttention has no CPU backward (torch 2.14); E07 on CUDA uses flex_attention
+device = "cpu"
+verify_shards = true
+gguf = true
+gguf_args = ["--outtype", "tq2_0"]

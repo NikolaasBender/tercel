@@ -208,8 +208,14 @@ def resolve_gguf(model: str, gguf: str | None) -> Path:
 
 
 # ------------------------------------------------------------------ phases
+def server_command(backend: str, tree: str = "upstream") -> list[str]:
+    """scripts/llama.sh command for llama-server; `tree` "tercel" serves from the fork (ternary students)."""
+    return [str(REPO_ROOT / "scripts" / "llama.sh"), *(["--tree", tree] if tree != "upstream" else []),
+            "--backend", backend, "llama-server"]
+
+
 def generate(model: str, gguf: Path, mode: str, splits: Iterable[str], ids: dict | None,
-             ngl: int, backend: str, slots: int, servers: int, note: str | None) -> None:
+             ngl: int, backend: str, slots: int, servers: int, note: str | None, tree: str = "upstream") -> None:
     import contextlib
     import os
 
@@ -227,7 +233,7 @@ def generate(model: str, gguf: Path, mode: str, splits: Iterable[str], ids: dict
         return
 
     gguf_sha = sha256_file(gguf)
-    server_cmd = [str(REPO_ROOT / "scripts" / "llama.sh"), "--backend", backend, "llama-server"]
+    server_cmd = server_command(backend, tree)
     # One GPU lock for all servers, held for their lifetime (each server inherits the fd).
     lock_fd = acquire_gpu_lock() if ngl != 0 and backend != "cpu" else None
     try:
@@ -236,14 +242,14 @@ def generate(model: str, gguf: Path, mode: str, splits: Iterable[str], ids: dict
                 gguf, server_cmd=server_cmd, ctx_size=SERVER_CTX, ngl=ngl, extra_args=[*SERVER_ARGS, "-np", str(slots)],
                 log_path=RUNS_DIR / model / (f"server-{mode}.log" if servers == 1 else f"server-{mode}-{i}.log"),
                 gpu_lock=False, lock_fd=lock_fd)) for i in range(servers)]
-            _generate_on(srvs, model, gguf, gguf_sha, mode, todo, slots, note)
+            _generate_on(srvs, model, gguf, gguf_sha, mode, todo, slots, note, tree)
     finally:
         if lock_fd is not None:
             os.close(lock_fd)
 
 
 def _generate_on(srvs: list, model: str, gguf: Path, gguf_sha: str, mode: str, todo: dict[str, list[dict]],
-                 slots: int, note: str | None) -> None:
+                 slots: int, note: str | None, tree: str) -> None:
     import queue
 
     srv = srvs[0]
@@ -267,7 +273,7 @@ def _generate_on(srvs: list, model: str, gguf: Path, gguf_sha: str, mode: str, t
         meta = {
             "model": model, "gguf": str(gguf.relative_to(REPO_ROOT) if gguf.is_relative_to(REPO_ROOT) else gguf),
             "gguf_sha256": gguf_sha, "mode": mode, "split": split, "host": socket.gethostname(),
-            "server_cmd": " ".join(srv.command()), "build_info": props.get("build_info"),
+            "server_cmd": " ".join(srv.command()), "llama_tree": tree, "build_info": props.get("build_info"),
             "n_servers": len(srvs), "slots_per_server": slots,
             "llama_cpp_props": {k: props.get(k) for k in ("n_ctx", "total_slots", "model_path")},
             "dataset": SAFIM_DATASET, "dataset_revision": SAFIM_DATASET_REVISION,
@@ -472,6 +478,8 @@ def main() -> None:
     ap.add_argument("--splits", nargs="+", choices=SPLITS, default=list(SPLITS))
     ap.add_argument("--ids", default=None, help="subset file, e.g. configs/fast_eval_safim.json")
     ap.add_argument("--backend", choices=["cuda", "cpu"], default="cuda", help="scripts/llama.sh build to serve with")
+    ap.add_argument("--tree", choices=["upstream", "tercel"], default="upstream",
+                    help="scripts/llama.sh tree to serve with (tercel = the fork, needed for ternary students)")
     ap.add_argument("--ngl", type=int, default=99, help="GPU layers (cuda backend); the GPU lock is taken automatically")
     ap.add_argument("--slots", type=int, default=8, help="llama-server -np per server; requests in flight per server")
     ap.add_argument("--servers", type=int, default=1, help="one-slot servers under one GPU lock (use with --slots 1)")
@@ -496,7 +504,7 @@ def main() -> None:
     if args.phase in ("run", "generate"):
         ngl = 0 if args.backend == "cpu" else args.ngl
         generate(args.model, resolve_gguf(args.model, args.gguf), args.mode, args.splits, ids, ngl, args.backend,
-                 args.slots, args.servers, args.note)
+                 args.slots, args.servers, args.note, tree=args.tree)
     if args.phase in ("run", "score"):
         score(args.model, args.mode, args.splits, ids, args.execeval_port, args.score_workers)
     rows = summarize(args.model, args.mode, args.splits, ids, subset_name)

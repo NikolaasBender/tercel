@@ -10,7 +10,7 @@ Planned from [plan.md](../plan.md) on 2026-12-20. To start one, copy [_template.
 | [E04](E04-parity.md) | 0 | Parity: PyTorch fake-quant against GGUF logits (D033 relative KL: mean KL < 0.01 and ≤ 3× the fp32-vs-fp64 floor) | **Gate 0** | **passed** (2026-12-23): deployment GGUF at KL 0.00266 = 1.78× the floor (E16 one-hour student, 20 prompts); serving passed on both machines |
 | [E05](E05-teacher-lr-sweep.md) | 2 | Teacher LR sweep, 50M tokens each: 5e-6 (added), 1e-5, 2e-5, 5e-5 | Teacher LR | **done**: **5e-6** (D037). Fast SAFIM +3.39 [+1.41, +5.37] vs stock, own-repo EM +3.75; lower LR is better on every metric |
 | [E06](E06-teacher-finetune.md) | 2 | Teacher full fine-tune, 500M tokens at lr 5e-6; compared with stock on full SAFIM, Real-FIM, own-repo, abstain | Keep `teacher-0.5b-sft` or the stock model | **running** since 10:21 EST, 16k tok/s; final evals expected around 22:00–23:00 EST |
-| E07 | 4 | Distillation LR sweep at the last layer, 50M tokens each: 5e-5, 1e-4, 3e-4 | Student LR | planned |
+| [E07](E07-distill-lr-sweep.md) | 4 | Distillation LR sweep at the last layer, 50M tokens each: 1e-4, 3e-4, 1e-3 (D038; the plan had 5e-5 / 1e-4 / 3e-4) | Student LR | **ready**: protocol fixed, trainer tested (19 tests), CPU dry run of the real 0.5B passed. Launches after E06 |
 | E08 | 4 | Attention-distillation layer sweep over the last 3–4 layers | AD layer | planned |
 | E09 | 4 | Loss on all tokens against loss on the middle span only | Loss mask | planned |
 | E10 | 4 | Full distillation run, 0.5–1B tokens, with flip-rate tracking | **Gate 1** | planned |

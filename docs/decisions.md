@@ -468,3 +468,22 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Cost seen in every arm:** own-repo suppression rises 1.1–2.6 points against stock; E06 must report it.
   - **Phase 4:** distillation should also report FIM and L2R validation CE separately.
   - **Shared build-cuda:** E06 uses it until its final evals finish (about 23:00 EST), so D036's rebuild waits until then.
+
+## D038 E07 distillation sweep: arms 1e-4 / 3e-4 / 1e-3; recipe and student-eval rules
+
+- **Date:** 2026-12-23
+- **Context:** the plan's arms were 5e-5 / 1e-4 / 3e-4. E16 (D035) showed that 1e-5 barely moves the student and that 1e-4 works within a few dozen steps. With warmup plus cosine to 0.1×, the mean LR is about 0.55× the peak.
+- **Decision** (proposed by Distill, adopted by the parent):
+  1. **Arms:** peak lr **1e-4, 3e-4, 1e-3**, 50M tokens each. Edge rule: if an edge arm wins, add 5e-5 or 3e-3 (configs pre-written).
+  2. **Objective:** CE + λ·LD on LOSS targets, with the per-example attention reset (`use_cache=False`), and AD at the last layer with a 1,024-token window centred on a FIM middle. The all-tokens loss stays in E09.
+  3. **Recipe:** 16,384 tokens per step, warmup 100 steps then cosine to 0.1×, clip 1.0, activation checkpointing on every layer, `flex_attention`, checkpoints at 25M and 50M tokens.
+  4. **Student evals:**
+     - student GGUF on the fork's CPU `build-cpu` (1 slot, `--cache-ram 0 -c 16384`);
+     - fast SAFIM (infill) and own-repo (editor mode), paired against the E06 teacher's GGUF;
+     - pick by fast SAFIM. Within 2 points the tie-breaks are FIM val CE, then own-repo EM;
+     - a parity screen on every arm (20 prompts, D035 same-export floor), reported but not used to choose.
+  5. **Student GGUF acceptance:** two identical conversions, plus a tensor-by-tensor check against the ternary export (`tercel.train.distill_gguf`).
+  6. **Fork rebuild:** `build-cpu` gets patch 0007 (D036) after the E15 CPU arms finish and before E07's first student eval. That should roughly halve eval time.
+- **Launch:** after E06 writes `checkpoints/teacher-0.5b-sft` and the keep/reject verdict is in; if the verdict is reject, the teacher path switches to stock (a config edit). Driver: `src/tercel/train/e07.sh`.
+- **Risk:** FlexAttention with activation checkpointing on the student has never been run on CUDA here. The fallback is `attn = "sdpa"`, recorded as a deviation.
+- **Consequences:** E07 replaces the plan's arm set. Phase 5's warm-up uses the same trainer with `teacher = ""` (CE only).

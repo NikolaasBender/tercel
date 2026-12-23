@@ -214,6 +214,7 @@ class Trainer:
         if self.dev.type == "cuda":
             rng["cuda"] = torch.cuda.get_rng_state(self.dev)
         torch.save(rng, tmp / "rng.pt")
+        self._save_extra(tmp)
         meta = {"step": self.step, "tokens": self.step * self.tokens_per_step, "order": self.order.state(),
                 "fingerprint": self.cfg.fingerprint(), "config": asdict(self.cfg), "time": time.time()}
         (tmp / "trainer.json").write_text(json.dumps(meta, indent=1) + "\n")
@@ -237,6 +238,13 @@ class Trainer:
         o = meta["order"]
         self.order = RowOrder(o["n"], o["seed"], o["epoch"], o["pos"])
         self.step = meta["step"]
+        self._load_extra(self.state_dir)
+
+    def _save_extra(self, state_dir: Path) -> None:
+        """Subclass hook: write extra resumable state into `state_dir` (before it is renamed into place)."""
+
+    def _load_extra(self, state_dir: Path) -> None:
+        """Subclass hook: restore what `_save_extra` wrote."""
 
     # ---- forward pieces
 

@@ -40,7 +40,6 @@ import os
 import platform
 import random
 import statistics
-import shutil
 import subprocess
 import sys
 import threading
@@ -272,24 +271,6 @@ def environment() -> dict:
     }
 
 
-def export_checked(student, exp_dir: Path, tokenizer_dir) -> str:
-    """Export ternary-v1 twice from the same in-memory student; the two must hash identically (D012 practice).
-    Writes <exp_dir>/SHA256SUMS and returns the sha256 of model.safetensors."""
-    from tercel.student import export_ternary_v1
-
-    check = exp_dir.with_name(exp_dir.name + ".check")
-    sums = []
-    for d in (exp_dir, check):
-        export_ternary_v1(student, d, tokenizer_dir=tokenizer_dir)
-        sums.append(subprocess.run(["sha256sum", *sorted(p.name for p in d.iterdir() if p.name != "SHA256SUMS")],
-                                   cwd=d, capture_output=True, text=True, check=True).stdout)
-    if sums[0] != sums[1]:
-        raise RuntimeError(f"export not reproducible:\n{sums[0]}\n{sums[1]}")
-    shutil.rmtree(check)
-    (exp_dir / "SHA256SUMS").write_text(sums[0])
-    return next(l.split()[0] for l in sums[0].splitlines() if l.endswith(" model.safetensors"))
-
-
 def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
     import numpy as np
     import torch
@@ -299,6 +280,7 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
     sys.path.insert(0, str(ROOT / "src"))
     from tercel.student import FlipRateTracker, enable_gradient_checkpointing, surgery
     from tercel.student.losses import BitDistillLoss, DistillConfig
+    from tercel.train.distill import export_ternary_checked
 
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(cfg["seed"])
@@ -385,7 +367,7 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
                 mark = marks.pop(0)
                 te = time.perf_counter()
                 d = f"student-ternary-v1-t{mark:g}s"
-                sha = export_checked(student, out_dir / d, base)
+                sha = export_ternary_checked(student, out_dir / d, base)
                 with (out_dir / "exports.jsonl").open("a") as f:
                     f.write(json.dumps({"dir": d, "mark_s": mark, "elapsed_s": elapsed, "step": step,
                                         "tokens": step * tokens_per_step, "model_sha256": sha,
@@ -436,7 +418,7 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
         })
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")  # kept even if export fails
     if cfg["export"] and cfg["mode"] == "distill" and status in ("ok", "stopped"):
-        export_checked(student, out_dir / "student-ternary-v1", base)
+        export_ternary_checked(student, out_dir / "student-ternary-v1", base)
         summary["export_dir"] = str((out_dir / "student-ternary-v1").relative_to(ROOT))
         summary["export_double_checked"] = True
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

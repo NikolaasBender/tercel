@@ -1,0 +1,398 @@
+"""BitDistill distillation of the ternary student from a frozen bf16 teacher (Phase 4, E07 and later; Phase 5 warm-up
+with `teacher = ""`).
+
+    uv run python -m tercel.train.distill configs/train_e07_lr1e-4.toml [--until-tokens N]
+
+Run it in a memory-capped scope (see src/tercel/train/e07.sh). On CUDA the trainer takes /tmp/tercel-gpu.lock itself
+and holds it for its whole lifetime, so never wrap it in `flock` (that would deadlock on the same lock).
+
+Models:
+  - teacher: `teacher` (a directory, e.g. checkpoints/teacher-0.5b-sft, or an HF id at `revision`), bf16, frozen;
+  - student: `student_init` (default: the teacher) loaded in fp32, then `tercel.student.surgery`: BitLinear on
+    q/k/v/o/gate/up/down (absmean ternary weights, per-token int8 activations, STE), SubLN before o_proj and down_proj.
+Both run with the per-example attention reset of `tercel.train.data` (position_ids restart at every DOC_START,
+attention_mask=None, use_cache=False, D037).
+
+Loss per optimizer step (`docs/student.md`, formulas there):
+    L = CE + lam·LD + gamma·AD
+  - CE and LD (KL at temperature tau, no tau² factor) on the LOSS-flagged targets only (FIM middle + end token, every
+    token of L2R examples; `tercel.train.data`), pooled over the step's micro-batches. The LM heads of both models run
+    only on those positions, through the fused chunked `tercel.student.losses.fused_ce_kl`.
+  - AD: MiniLM-style Q/K/V relation KL (BitDistill Algorithm 1) at decoder layer `ad_layer`, over an `ad_window`-token
+    window centred on a FIM middle target drawn from a generator seeded by (seed, step, micro-batch), so the choice
+    needs no saved RNG state; mean over micro-batches.
+Schedule as the teacher trainer: linear warmup, cosine to min_lr_ratio·lr at total_tokens, global grad-norm clipping.
+
+Logged per step (train.jsonl): loss, ce, ld, ad, grad_norm (before clipping), lr, tok/s; every `flip_every` steps the
+share of ternary codes that changed over those steps (`flip_rate`).
+
+Every `ckpt_every_tokens` (and at the end of a run or `--until-tokens` segment, or at a STOP file in <out>):
+  - validation CE of the student on `val_split`, all LOSS targets and split into FIM and L2R (D037) -> val.jsonl;
+  - resumable state <out>/state/ (fp32 latents, optimizer, step, data position, flip-rate reference codes, the sha256 of
+    the teacher and student-init weights, which must match on resume);
+  - ternary-v1 export <out>/exports/step<N>-<M>M/, written twice and required to hash identically (D025);
+  - with `gguf = true`, a student GGUF <out>/gguf/<name>-step<N>-<M>M-tq2_0.gguf with the fork converter
+    (TQ2_0 + Q2_0, Q8_0 embedding), converted twice and checked tensor by tensor (`tercel.train.distill_gguf`)
+  -> exports.jsonl.
+Re-running the same config resumes from <out>/state; a run split into segments equals the uninterrupted run
+(tests/test_distill.py checks this bit for bit).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import shutil
+import subprocess
+import sys
+import tomllib
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from tercel.student.losses import DistillConfig, QKVCapture, attention_relation_loss, fused_ce_kl, relation_heads
+from tercel.train.data import IGNORE, Batch, RowOrder, ShardRows, stack_rows
+from tercel.train.finetune import REPO_ROOT, Trainer, lr_at, sha256_file
+from tercel.train.gguf import verify_sums
+
+STOCK = "Qwen/Qwen2.5-Coder-0.5B"
+STOCK_REVISION = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+
+
+@dataclass
+class Config:
+    name: str
+    out_dir: str
+    teacher: str = "checkpoints/teacher-0.5b-sft"  # directory (relative to the repo root) or HF id; "" = no teacher
+    student_init: str = ""  # "" = the teacher
+    revision: str = STOCK_REVISION  # for HF ids
+    train_split: str = "data/shards/distill"
+    val_split: str = "data/shards/val"
+    seed: int = 0
+    lr: float = 1e-4
+    min_lr_ratio: float = 0.1
+    warmup_steps: int = 100
+    total_tokens: int = 50_000_000
+    micro_batch: int = 1
+    grad_accum: int = 4
+    weight_decay: float = 0.0
+    betas: list[float] = field(default_factory=lambda: [0.9, 0.95])
+    eps: float = 1e-8
+    grad_clip: float = 1.0
+    lam: float = 1.0
+    gamma: float = 1e3
+    tau: float = 5.0
+    ad_layer: int = -1
+    ad_window: int = 1024
+    chunk: int = 1024
+    grad_ckpt: bool = True
+    ckpt_every_n_layers: int = 1
+    flip_every: int = 100  # 0 = off
+    ckpt_every_tokens: int = 50_000_000
+    val_rows: int = 0  # 0 = every val row
+    val_micro_batch: int = 1
+    val_at_start: bool = True
+    attn: str = "flex_attention"
+    device: str = "cuda"
+    verify_shards: bool = True
+    gguf: bool = True
+    gguf_args: list[str] = field(default_factory=lambda: ["--outtype", "tq2_0"])
+
+    # settings that do not change the trajectory (resuming with other values is allowed)
+    NOT_TRAJECTORY = ("device", "val_rows", "val_micro_batch", "val_at_start", "verify_shards", "out_dir", "gguf",
+                      "gguf_args")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Config":
+        return cls(**tomllib.loads(Path(path).read_text())["run"])
+
+    def fingerprint(self) -> str:
+        keep = {k: v for k, v in asdict(self).items() if k not in self.NOT_TRAJECTORY}
+        return hashlib.sha256(json.dumps(keep, sort_keys=True).encode()).hexdigest()
+
+    @property
+    def rows_per_step(self) -> int:
+        return self.micro_batch * self.grad_accum
+
+
+def resolve(name: str, revision: str, root: Path) -> Path:
+    """A local directory (absolute or relative to `root`) or an HF id at `revision`."""
+    p = Path(name) if Path(name).is_absolute() else root / name
+    if p.is_dir():
+        return p
+    if Path(name).is_absolute() or name.startswith(("checkpoints/", "runs/", "./")):
+        raise SystemExit(f"{p}: model directory not found")
+    from huggingface_hub import snapshot_download
+
+    return Path(snapshot_download(name, revision=revision))
+
+
+def model_record(d: Path, root: Path) -> dict:
+    """Path and weight sha256 of a model directory; its SHA256SUMS, if any, must verify."""
+    if (d / "SHA256SUMS").exists():
+        verify_sums(d)
+    return {"path": str(d.relative_to(root)) if d.is_relative_to(root) else str(d),
+            "model_sha256": sha256_file(d / "model.safetensors")}
+
+
+def export_ternary_checked(student, exp_dir: Path, tokenizer_dir) -> str:
+    """Export ternary-v1 twice from the same in-memory student; the two must hash identically (D012 practice).
+    Writes <exp_dir>/SHA256SUMS and returns the sha256 of model.safetensors. (Moved from scripts/bench_throughput.py,
+    which E03/E16 used, unchanged.)"""
+    from tercel.student import export_ternary_v1
+
+    check = exp_dir.with_name(exp_dir.name + ".check")
+    sums = []
+    for d in (exp_dir, check):
+        export_ternary_v1(student, d, tokenizer_dir=tokenizer_dir)
+        sums.append(subprocess.run(["sha256sum", *sorted(p.name for p in d.iterdir() if p.name != "SHA256SUMS")],
+                                   cwd=d, capture_output=True, text=True, check=True).stdout)
+    if sums[0] != sums[1]:
+        raise RuntimeError(f"export not reproducible:\n{sums[0]}\n{sums[1]}")
+    shutil.rmtree(check)
+    (exp_dir / "SHA256SUMS").write_text(sums[0])
+    return next(l.split()[0] for l in sums[0].splitlines() if l.endswith(" model.safetensors"))
+
+
+# --------------------------------------------------------------------------- objective
+
+
+def hidden(model, ids: torch.Tensor, pos: torch.Tensor | None) -> torch.Tensor:
+    """Final hidden states (after model.norm). position_ids restarting at DOC_START + attention_mask=None give the
+    per-example attention reset; use_cache=False is required for it (D037)."""
+    return model.model(input_ids=ids, position_ids=pos, attention_mask=None, use_cache=False).last_hidden_state
+
+
+class DistillObjective:
+    """CE + lam·LD on the target positions and the AD term of one micro-batch, for a student and an optional frozen
+    teacher. Returns (ce + lam·ld, ad or None, stats); `BitDistillLoss` (E03/E16) is the same objective without target
+    selection or attention reset (tests/test_distill.py checks they agree exactly)."""
+
+    def __init__(self, student, teacher, cfg: DistillConfig) -> None:
+        self.student, self.teacher, self.cfg = student, teacher, cfg
+        self.layer = cfg.ad_layer % student.config.num_hidden_layers
+        self.use_ad = teacher is not None and cfg.gamma > 0
+        if self.use_ad:
+            self.s_cap = QKVCapture(student, self.layer)
+            self.t_cap = QKVCapture(teacher, self.layer)
+            self.heads = relation_heads(student.config, cfg.ad_split_heads)
+
+    def __call__(self, ids, pos, labels, window_start: int = 0):
+        cfg = self.cfg
+        win = (window_start, min(window_start + cfg.ad_window, ids.shape[1]))
+        sel = labels != IGNORE
+        h_t = t_states = None
+        if self.teacher is not None:
+            with torch.no_grad():
+                if self.use_ad:
+                    self.t_cap.start(win)
+                h_t = hidden(self.teacher, ids, pos)[sel]
+                if self.use_ad:
+                    t_states = self.t_cap.stop()
+        if self.use_ad:
+            self.s_cap.start(win)
+        h_s = hidden(self.student, ids, pos)
+        s_states = self.s_cap.stop() if self.use_ad else None
+        stats: dict = {}
+        main = fused_ce_kl(h_s[sel], self.student.lm_head.weight, labels[sel], h_t,
+                           None if self.teacher is None else self.teacher.lm_head.weight,
+                           lam=cfg.lam, tau=cfg.tau, chunk=cfg.chunk, stats=stats)
+        ad = None
+        if self.use_ad:
+            ad = attention_relation_loss(s_states, t_states, self.heads, cfg.ad_normalize, cfg.ad_temperature)
+            stats["ad"] = ad.detach()
+        return main, ad, stats
+
+
+def window_start(b: Batch, window: int, seed: int, step: int, micro: int) -> int:
+    """Start of the AD window: centred on a FIM target (an L2R target if the batch has none) drawn by a generator
+    seeded with (seed, step, micro), clipped to the row."""
+    t = b.input_ids.shape[1]
+    if t <= window:
+        return 0
+    tgt = b.labels != IGNORE
+    cols = torch.nonzero(tgt & ~b.l2r)[:, 1]
+    if cols.numel() == 0:
+        cols = torch.nonzero(tgt)[:, 1]
+    if cols.numel() == 0:
+        return 0
+    rng = np.random.default_rng([seed, step, micro])
+    c = int(cols[int(rng.integers(cols.numel()))])
+    return int(min(max(c - window // 2, 0), t - window))
+
+
+# --------------------------------------------------------------------------- trainer
+
+
+class DistillTrainer(Trainer):
+    """`finetune.Trainer` with the student/teacher pair, the BitDistill loss, flip rate and ternary exports; the run
+    loop, LR schedule, data order, validation and state handling are the teacher trainer's."""
+
+    def __init__(self, cfg: Config, root: Path = REPO_ROOT) -> None:
+        from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
+
+        from tercel.student import FlipRateTracker, enable_gradient_checkpointing, surgery
+
+        self.cfg, self.root = cfg, root
+        self.out = root / cfg.out_dir
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.dev = torch.device(cfg.device)
+        self.lock_fd = None
+        if self.dev.type == "cuda":
+            from tercel.eval.client import acquire_gpu_lock
+
+            self.lock_fd = acquire_gpu_lock()  # held until the process exits
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+        torch.manual_seed(cfg.seed)
+        if not (cfg.teacher or cfg.student_init):
+            raise SystemExit("need a teacher or a student_init")
+        self.teacher_dir = resolve(cfg.teacher, cfg.revision, root) if cfg.teacher else None
+        self.base = resolve(cfg.student_init, cfg.revision, root) if cfg.student_init else self.teacher_dir
+        self.models = {"student_init": model_record(self.base, root),
+                       "teacher": model_record(self.teacher_dir, root) if self.teacher_dir else None}
+
+        student = Qwen2ForCausalLM.from_pretrained(self.base, dtype=torch.float32, attn_implementation=cfg.attn)
+        surgery(student)
+        student.config.use_cache = False
+        student.to(self.dev).train()
+        if cfg.grad_ckpt:
+            enable_gradient_checkpointing(student, every_n_layers=cfg.ckpt_every_n_layers)
+        self.model = student
+        self.teacher = None
+        if self.teacher_dir is not None:
+            self.teacher = Qwen2ForCausalLM.from_pretrained(self.teacher_dir, dtype=torch.bfloat16,
+                                                            attn_implementation=cfg.attn)
+            self.teacher.config.use_cache = False
+            self.teacher.to(self.dev).eval()
+            for p in self.teacher.parameters():
+                p.requires_grad_(False)
+        self.dcfg = DistillConfig(lam=cfg.lam, gamma=cfg.gamma, tau=cfg.tau, ad_layer=cfg.ad_layer,
+                                  ad_window=cfg.ad_window, chunk=cfg.chunk)
+        self.objective = DistillObjective(student, self.teacher, self.dcfg)
+
+        self.params = [p for p in student.parameters() if p.requires_grad]
+        self.opt = torch.optim.AdamW(self.params, lr=cfg.lr, betas=tuple(cfg.betas), eps=cfg.eps,
+                                     weight_decay=cfg.weight_decay, fused=True)
+        self.train_rows = ShardRows(root / cfg.train_split, verify=cfg.verify_shards)
+        self.tokens_per_step = cfg.rows_per_step * self.train_rows.seq_len
+        self.total_steps = math.ceil(cfg.total_tokens / self.tokens_per_step)
+        self.ckpt_every = max(1, round(cfg.ckpt_every_tokens / self.tokens_per_step))
+        self.order = RowOrder(len(self.train_rows), cfg.seed)
+        self.step = 0
+        self._val_rows: ShardRows | None = None
+        self.flips = FlipRateTracker(student) if cfg.flip_every else None
+        self.state_dir = self.out / "state"
+        if (self.state_dir / "trainer.json").exists():
+            self.load_state()
+        else:
+            (self.out / "models.json").write_text(json.dumps(self.models, indent=1) + "\n")
+
+    # ---- state: flip-rate reference codes and the model hashes ride along
+
+    def _save_extra(self, state_dir: Path) -> None:
+        (state_dir / "models.json").write_text(json.dumps(self.models, indent=1) + "\n")
+        if self.flips is not None:
+            torch.save(self.flips.prev, state_dir / "flip_codes.pt")
+
+    def _load_extra(self, state_dir: Path) -> None:
+        saved = json.loads((state_dir / "models.json").read_text())
+        if saved != self.models:
+            raise SystemExit(f"{state_dir}: teacher or student init changed since the state was saved:\n"
+                             f"{saved}\nnow {self.models}; refusing to resume")
+        if self.flips is not None:
+            self.flips.prev = torch.load(state_dir / "flip_codes.pt", map_location=self.dev)
+
+    # ---- one optimizer step
+
+    def train_step(self) -> dict:
+        cfg = self.cfg
+        lr = lr_at(cfg, self.step, self.total_steps)
+        for g in self.opt.param_groups:
+            g["lr"] = lr
+        rows = self.order.take(cfg.rows_per_step)
+        batches = [stack_rows([self.train_rows.row(k) for k in rows[i : i + cfg.micro_batch]])
+                   for i in range(0, len(rows), cfg.micro_batch)]
+        n_total = sum(b.n_targets() for b in batches)
+        n_used = sum(1 for b in batches if b.n_targets())
+        ce = ld = ad_sum = 0.0
+        for i, b in enumerate(batches):
+            n = b.n_targets()
+            if n == 0:
+                continue
+            ws = window_start(b, cfg.ad_window, cfg.seed, self.step, i)
+            ids = b.input_ids.to(self.dev, non_blocking=True)
+            pos = b.position_ids.to(self.dev, non_blocking=True)
+            labels = b.labels.to(self.dev, non_blocking=True)
+            with torch.autocast(self.dev.type, dtype=torch.bfloat16):
+                main, ad, stats = self.objective(ids, pos, labels, ws)
+            loss = main * (n / n_total)
+            if ad is not None:
+                loss = loss + cfg.gamma * ad / n_used
+                ad_sum += float(stats["ad"])
+            loss.backward()
+            ce += float(stats["ce"]) * n
+            ld += float(stats["ld"]) * n
+        gnorm = torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
+        self.opt.step()
+        self.opt.zero_grad(set_to_none=True)
+        self.step += 1
+        ce, ld, ad_mean = ce / max(1, n_total), ld / max(1, n_total), ad_sum / max(1, n_used)
+        lam = cfg.lam if self.teacher is not None else 0.0
+        gamma = cfg.gamma if self.objective.use_ad else 0.0
+        rec = {"step": self.step, "tokens": self.step * self.tokens_per_step, "lr": lr,
+               "loss": ce + lam * ld + gamma * ad_mean, "ce": ce, "ld": ld, "ad": ad_mean, "n_targets": n_total,
+               "grad_norm": float(gnorm)}
+        if self.flips is not None and self.step % cfg.flip_every == 0:
+            rec["flip_rate"] = self.flips.update()["flip_rate"]
+        return rec
+
+    # ---- checkpoint = val + state + ternary export (+ GGUF)
+
+    def checkpoint(self) -> None:
+        import time
+
+        from tercel.train.distill_gguf import convert_checked
+
+        v = self.validate()
+        with (self.out / "val.jsonl").open("a") as f:
+            f.write(json.dumps(v) + "\n")
+        print(f"val step {self.step}: ce {v['val_ce_all']:.4f} (fim {v['val_ce_fim']:.4f}, l2r {v['val_ce_l2r']:.4f})",
+              flush=True)
+        t0 = time.perf_counter()
+        self.save_state()
+        tokens = self.step * self.tokens_per_step
+        name = f"step{self.step:05d}-{tokens / 1e6:.0f}M"
+        exp = self.out / "exports" / name
+        if exp.exists():
+            shutil.rmtree(exp)
+        sha = export_ternary_checked(self.model, exp, self.base)
+        rec = {"dir": str(exp.relative_to(self.root)), "step": self.step, "tokens": tokens, "model_sha256": sha,
+               "double_checked": True, **{k: v[k] for k in ("val_ce_all", "val_ce_fim", "val_ce_l2r")}}
+        if self.cfg.gguf:
+            g = convert_checked(exp, self.out / "gguf" / f"{self.cfg.name}-{name}-tq2_0.gguf", self.cfg.gguf_args)
+            rec.update({"gguf": g["gguf"], "gguf_sha256": g["sha256"], "gguf_checked": g["check"]["ok"]})
+        rec["seconds"] = time.perf_counter() - t0
+        with (self.out / "exports.jsonl").open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        print(f"checkpoint step {self.step} -> {exp} ({sha[:12]}), {rec['seconds']:.0f} s", flush=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("config")
+    ap.add_argument("--until-tokens", type=float, default=0, help="end this segment after N tokens (resumable)")
+    args = ap.parse_args(argv)
+    tr = DistillTrainer(Config.load(args.config))
+    status = tr.run(int(args.until_tokens))
+    print(f"status {status}, step {tr.step}/{tr.total_steps}", flush=True)
+    if status not in ("ok", "stopped"):
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
