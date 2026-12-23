@@ -73,11 +73,15 @@ RUNS_DIR = REPO_ROOT / "runs" / "safim"
 GGUF_DIR = REPO_ROOT / "data" / "gguf"
 
 # llama-server flags for quality runs: llama.vscode's completion preset batch sizes (they set
-# /infill's prefix/suffix token budgets), `-np <slots>` slots sharing one unified 32k KV pool.
+# /infill's prefix/suffix token budgets), `-np <slots>` slots sharing one unified KV pool.
 # --slots 1 --servers K runs K one-slot servers under one GPU lock: each server decodes one request at a
 # time (batch composition can't change outputs, D015) while the GPU still serves K requests at once.
-SERVER_ARGS = ["-b", "1024", "-ub", "1024", "--kv-unified", "--no-webui"]
-SERVER_CTX = 32768
+# `--cache-ram 0` turns off the host-RAM prompt cache (default 8 GiB per server): with it each server's
+# anonymous RSS grew to ~3 GB during a full run and 8 servers triggered the OOM killer (2026-12-22).
+# 16,384 tokens fit every SAFIM item: the longest `standard` prompt is 15,866 tokens, + 128 generated.
+# Neither flag changes outputs (checked: identical raw outputs; see the Evals2 worklog).
+SERVER_ARGS = ["-b", "1024", "-ub", "1024", "--kv-unified", "--no-webui", "--cache-ram", "0"]
+SERVER_CTX = 16384
 
 
 # ------------------------------------------------------------------ data

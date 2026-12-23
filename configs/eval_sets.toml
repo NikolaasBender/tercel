@@ -10,10 +10,12 @@
 [server.quality]
 batch = 1024
 ubatch = 1024
-parallel = 8           # slots; quality runs send this many requests at once
-ctx = 65536            # unified KV pool; every slot may use all of it, so /infill never truncates the
-                       # extra context here (the editor's --ctx-size 0 gives 32768; ring buffers stay far below both)
-extra = ["--kv-unified"]
+parallel = 1           # slots and requests in flight. D015 measurement (2026-12-22): 8 slots agreed with 1 slot
+                       # on only 73.7% of greedy SAFIM outputs, 1 slot was repeatable (100%), so quality runs use 1
+ctx = 16384            # unified KV pool. /infill keeps extra context up to ctx - n_batch - 2*n_predict = 15,104
+                       # tokens; the largest prompt measured is 10,809 (abstain, ring 16), Real-FIM 3,546 incl. the
+                       # forced middle, so nothing is truncated. Was 65536; outputs identical (Evals2 worklog)
+extra = ["--kv-unified", "--cache-ram", "0"]   # no host-RAM prompt cache (default 8 GiB/server; OOM 2026-12-22)
 
 [server.editor]        # the laptop latency replay: llama.vscode's completion preset
 batch = 1024

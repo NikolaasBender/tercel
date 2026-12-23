@@ -339,3 +339,14 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Deterministic build artifacts:** the manifest has no timestamp, stats and report are written with sorted keys, and validation streams row groups (at full scale the old validator would have needed more than 12 GB).
   - **Multi-file repos:** they get no preference unless the full build's report still shows a high no-chunk share.
 - **Consequences:** the D021 effects on the pilot: 4.0–4.9% of FIM examples have a full 8-chunk ring (pre-fix with 16 chunks: 0.3%), and 0.6–1.5% had chunks dropped to fit 4,096 tokens. Mean example length is about 950 tokens. The full shard build runs under the 12 GB cap once E04 finishes.
+
+## D029 Quality-eval servers: no host prompt cache, 16k context, memory-capped queue
+
+- **Date:** 2026-12-22
+- **Context:** the 17:26–17:38 OOM storm (journal). Each one-slot CUDA llama-server held about 3 GB of anon RSS. Evals2 traced this to llama-server's host-RAM prompt cache (`--cache-ram`, 8 GiB per server by default), which keeps filling even with `cache_prompt: false`. In a one-server test over 80 requests, RSS reached 1,003 MiB and was still growing with the default; with `--cache-ram 0` it held at 240 MiB.
+- **Decision:**
+  - **Server flags:** every quality-eval server runs `--cache-ram 0 -c 16384`. The longest prompt in any eval set is 15,866 tokens (SAFIM `standard`) plus 128 generated, so nothing is truncated.
+  - **Queue:** at most 4 one-slot servers, run inside `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 --unit tercel-e01`.
+  - **Determinism check:** outputs are identical to the earlier settings. SAFIM fast subset 1,060/1,060 in both modes; own-repo ring 16 800/800; Real-FIM fast 200/200 log-probs bit-identical.
+  - **Latency is different:** latency measurements (E02, E15 latency) keep the editor's shipped server flags, because they measure the deployed behaviour.
+- **Consequences:** the Q4\_K\_M Real-FIM run and the ring-4 and ring-16 runs made with the old flags stand, since the outputs are identical. The scope's peak memory was 1.6 GB at the restart.

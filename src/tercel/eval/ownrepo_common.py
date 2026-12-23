@@ -125,7 +125,7 @@ def ring_variant(path: str, ring: int | None, default: int) -> str:
     """Item-file path for a ring-size variant (E15): ``x.jsonl`` -> ``x-ring<N>.jsonl``; the configured ring
     size (``default``) keeps the canonical path. Variants are built from the same seed, so their items have
     the same ids and cursors as the canonical set and differ only in ``chunks``."""
-    if ring is None or ring == default:
+    if not ring or ring == default:
         return path
     p = Path(path)
     return str(p.with_name(f"{p.stem}-ring{ring}{p.suffix}"))

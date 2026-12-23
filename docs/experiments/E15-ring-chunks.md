@@ -38,9 +38,38 @@ How much latency does a smaller llama.vscode ring buffer (`ring_n_chunks`) save,
 
 ## Results
 
+### Quality (workstation, 2026-12-22/23)
+
+0.5B Q4\_K\_M (`64866e4e…`), CUDA build `6a72ead81` b13559, `-np 1` (D015), `editor` decoding (argmax EM in brackets); 800 own-repo items, 800 abstain items (400 own with the ring, 400 public without). Runs: `runs/{ownrepo,abstain}/qwen2.5-coder-0.5b-q4_k_m-ring{4,16}-full/` (2026-12-22 23:40–00:02 UTC) and `…-full/` for ring 8 (2026-12-23 01:24–01:38 UTC). Table: `uv run python -m tercel.eval.e01_report e15`. 95% Wilson intervals.
+
+| Ring | Own-repo EM strict | EM normalized | Suppression | Unwanted, abstain own | Unwanted, abstain all | median prompt tokens (own-repo) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 | 24.38 [21.5, 27.5] (23.75) | 24.38 [21.5, 27.5] | 5.25 [3.9, 7.0] | 29.75 [25.5, 34.4] | 28.38 [25.4, 31.6] | 1,412 |
+| 8 | 24.00 [21.2, 27.1] (24.25) | 24.00 [21.2, 27.1] | 5.62 [4.2, 7.4] | 32.25 [27.9, 37.0] | 29.62 [26.6, 32.9] | 2,918 |
+| 16 | 26.00 [23.1, 29.1] (25.25) | 26.00 [23.1, 29.1] | 4.75 [3.5, 6.5] | 30.00 [25.7, 34.7] | 28.50 [25.5, 31.7] | 5,902 |
+
+Paired differences against ring 8 (same items; points with a paired-SE 95% interval; discordant items):
+
+| Ring | Δ own-repo EM strict | Δ unwanted (abstain own) |
+| --- | --- | --- |
+| 4 − 8 | +0.38 [−1.03, +1.78], 33 discordant | −2.50 [−5.18, +0.18], 30 discordant |
+| 16 − 8 | +2.00 [+0.31, +3.69], 48 discordant | −2.25 [−5.14, +0.64], 35 discordant |
+
+The public abstain items carry no ring, so the "abstain all" differences come only from the own half.
+
+### Latency
+
+Not run (laptop offline).
+
 ## Deviations from protocol
 
+- Quality runs use 1 server slot (D015 measurement in E01) and, for ring 8, `-c 16384 --cache-ram 0` (E01's OOM restart); ring 4 and 16 ran earlier with `-c 65536` and the default host cache. A re-run of ring 16 with the new flags reproduced all 800 own-repo outputs in both modes, so the arms are comparable.
+- Realized ring sizes are smaller than nominal (mean 2.31 / 6.31 / 14.31 chunks; see Protocol).
+
 ## Takeaways
+
+- **Quality (0.5B Q4\_K\_M only; the student is still to come):** going from 16 to 8 chunks costs 2.0 points of own-repo exact match (95% CI 0.3–3.7, 48 discordant of 800). Going from 8 to 4 costs nothing measurable (+0.4, CI −1.0 to +1.8). Unwanted suggestions on abstain positions don't change detectably with ring size (−2.5 and −2.3 points, both CIs include 0). So the quality price of D021's 8-chunk preset is about 2 points of EM against the default 16, and on this evidence 4 chunks would cost no more than 8; the latency arms decide whether 4 is worth it.
+- The ring roughly doubles the median prompt at each step (1.4k → 2.9k → 5.9k tokens), which is the cost the latency arms measure.
 
 ## Launch (laptop)
 

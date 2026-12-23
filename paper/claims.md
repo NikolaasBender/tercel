@@ -6,9 +6,9 @@ C01–C12 were pre-registered on 2026-12-20, from [plan.md](../docs/plan.md).
 
 | ID | Claim | Source in plan | Evidence | Status |
 | --- | --- | --- | --- | --- |
-| <a id="c01"></a>C01 | The ternary student's SAFIM pass@1 (mean of block, control, api) on the XPS is ≥ Qwen2.5-Coder-0.5B Q4\_K\_M | Success criteria | E01, E12 | hypothesis |
-| <a id="c02"></a>C02 | Own-repo FIM exact match ≥ Q4\_K\_M | Success criteria | E01, E12 | hypothesis |
-| <a id="c03"></a>C03 | Unwanted-suggestion rate on the abstain set ≤ Q4\_K\_M | Success criteria | E01, E12 | hypothesis |
+| <a id="c01"></a>C01 | The ternary student's SAFIM pass@1 (mean of block, control, api) on the XPS is ≥ Qwen2.5-Coder-0.5B Q4\_K\_M | Success criteria | E01, E12 | hypothesis. Baseline: Q4\_K\_M `infill` **39.00 ± 1.91** (block 29.43, control 38.22, api 49.35; block\_v2 35.42); `standard` 37.62 ± 1.91 ([E01](../docs/experiments/E01-baselines.md)) |
+| <a id="c02"></a>C02 | Own-repo FIM exact match ≥ Q4\_K\_M | Success criteria | E01, E12 | hypothesis. Baseline: Q4\_K\_M own-repo-v2 (8 chunks) EM **24.00** (`editor` mode) |
+| <a id="c03"></a>C03 | Unwanted-suggestion rate on the abstain set ≤ Q4\_K\_M | Success criteria | E01, E12 | hypothesis. Baseline: Q4\_K\_M abstain-v2 unwanted rate **29.6%** (`editor` mode; 48.0% with plain argmax) |
 | <a id="c04"></a>C04 | Median time to suggestion in llama.vscode on the laptop ≤ Q4\_K\_M | Success criteria | E02, E12 | hypothesis. Baseline: Q4\_K\_M 2,570 ms median ([E02](../docs/experiments/E02-latency.md) run 2). E12 must run baseline and student back to back in the same laptop state |
 | <a id="c05"></a>C05 | The GGUF is about 200 MB, against about 400 MB for Q4\_K\_M | Scope (estimate) | E12; size known now from E04 and D013 | **partly supported**: the dummy student's TQ2\_0+Q2\_0 GGUF with a Q8\_0 embedding is 249.6 MB, against 397.8 MB for Q4\_K\_M (0.63×). The ~200 MB estimate didn't account for the Q8\_0 embedding. File sizes are deterministic, so the RAM fault doesn't affect them |
 | <a id="c06"></a>C06 | llama.cpp ternary inference of Qwen2 with SubLN matches PyTorch fake-quant: top-1 agreement ≥ 99%, mean KL < 0.01 | Phase 0 | E04, E12 | hypothesis; to be judged on a trained student (D014). Pre-fix debugging runs show exact agreement with the activation quantizer off |

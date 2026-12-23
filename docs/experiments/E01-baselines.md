@@ -25,44 +25,69 @@ What do the four stock baselines score on SAFIM, through the same llama-server p
 
 ### Environment
 
-Not started. The harness smoke test of 2026-12-20 (CPU build, untrusted GGUF, 24 items per mode) is in the [SafimBaselines worklog](../journal/worklogs/2026-12-20-SafimBaselines.md). It is not a result.
-
 | Field | Value |
 | --- | --- |
-| Date started | — |
-| Git commit | — |
-| Machine | 3090 workstation (after the RAM fix) |
+| Date started | 2026-12-22 (slot check 15:42 EST; E01 queue 17:22, restarted 19:09 after an OOM stop) |
+| Git commit | `156318f` plus uncommitted changes in `src/tercel/eval/` and `configs/eval_sets.toml` (each run's `meta.json`/`provenance.json` records `git rev-parse` with "(dirty)") |
+| Machine | 3090 workstation, after the RAM fix (48 GB, D023); host shared with other agents' CPU jobs (load average up to ~80) |
 | GPU, driver, CUDA | RTX 3090, 570.195.03, CUDA build of llama.cpp against CUDA 12.6.3 |
 | torch / transformers | not used by this experiment |
-| llama.cpp commit | `6a72ead8115d17ffe8d37bd32d49cd1135548f96` (build 13559) |
-| Command | `uv run python -m tercel.eval.safim run --model <name> --mode infill` (then `--mode standard`) |
-| Run dir | `runs/safim/<model>/<mode>/<split>/` |
+| llama.cpp commit | `6a72ead8115d17ffe8d37bd32d49cd1135548f96` (build 13559), `third_party/llama.cpp/build-cuda`, rebuilt post-fix by Inference2 |
+| SAFIM / ExecEval | SAFIM `7faff03` (= `9543286` + patches 0001–0006); ExecEval `7cc700c`, image `sha256:1039b68c…`, `NUM_WORKERS=16` |
+| Server | `-c 16384 -ngl 99 -b 1024 -ub 1024 -np 1 --kv-unified --no-webui --cache-ram 0`, 4 servers under one GPU lock (first launch: `-c 32768`, default cache-ram, 8 servers; see Deviations) |
+| Command | `runs/e01-20261222/queue.sh` (`uv run python -m tercel.eval.safim generate --model <name> --mode <mode> --slots 1 --servers 4`, then `score --score-workers 16`) inside `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0` |
+| Run dir | `runs/safim/<model>/<mode>/<split>/`; queue log `runs/e01-20261222/progress.txt` |
 
-Baseline GGUFs. **Source of truth: the laptop builds by EvalSets** (`nick@100.100.56.103:~/tercel/models/`, `SHA256SUMS`, built by `src/tercel/eval/latency_build_gguf.sh`). Each file was built twice with byte-identical results, and the inputs were checked against their HF LFS sha256. They will be copied to `data/gguf/` and re-hashed once the workstation is fixed, so quality and latency use byte-identical files. EvalSets reported on 2026-12-20 that the laptop bf16 has the same tensor data as the workstation's second and third conversions (`runs/safim/convcheck/c2.gguf`, `1d3d70fe…`): all 290 tensors are byte-identical (per-tensor sha256 via GGUFReader). Only the `general.*` metadata differs, because the workstation converted from the HF snapshot directory (name = revision, plus the README model-card fields).
+Baseline GGUFs: the workstation builds in `data/gguf/` (`safim_baselines`, 2026-12-22; `MANIFEST.json`, `SHA256SUMS` re-checked by Evals2):
 
-| File | Bytes | sha256 (laptop build) | Verification |
+| File | Bytes | sha256 | Verification |
 | --- | --- | --- | --- |
-| qwen2.5-coder-0.5b-bf16.gguf | 994,156,320 | `8341701b56616c83895a1f51d022a5987c6e4b0ad6e8bbbf97866e8a3328f8ec` | 2 identical builds; tensors equal to workstation c2 |
-| qwen2.5-coder-0.5b-q8_0.gguf | 531,073,312 | `138d774e9ab6090d580ffb2f2ba70c3a0d72b74f31ecc61f28fecf780dc4bfe3` | 2 identical builds |
-| qwen2.5-coder-0.5b-q4_k_m.gguf | 397,813,024 | `0f962456ff91117847ef3e772840732c092ad62935a77bdd18808dea641c4709` | 2 identical builds |
-| qwen2.5-coder-1.5b-q4_k_m.gguf | 986,054,592 | `0c9953e66faf331776b8753b945410486730eeb2d0a473fffadb41b1d569de6d` | 2 identical builds (from a bf16 intermediate `b54c19da2e2b210495e4363570b926446f8d775cbb75bf9d32727cd5c152125d`, 3,093,668,928 B); the laptop's HF download matched LFS `535485b2…`, which the workstation's two downloads did not |
+| qwen2.5-coder-0.5b-bf16.gguf | 994,156,928 | `1d3d70fe47d1a5c3a213ec38467f8022a70e713185fb44180959ac2576122928` | 2 identical builds; all 290 tensors bit-identical to the HF safetensors; tensors equal the laptop bf16 `8341701b…` |
+| qwen2.5-coder-0.5b-q8_0.gguf | 531,073,920 | `135d3544829cd723fed8c9d2b627843c13cfeecf6b0240a0c96eaf6514d095e6` | 2 identical builds |
+| qwen2.5-coder-0.5b-q4_k_m.gguf | 397,813,632 | `64866e4e049ec8a7e9141f7301e20ccea98bb0c0bf1dc85d83bc85ef499d773b` | 2 identical builds; all 290 tensors equal the laptop file `0f962456…` (E02) |
+| qwen2.5-coder-1.5b-q4_k_m.gguf | 986,055,136 | `034bea99028fbee6b84292092f8742386cb182a668735f6edf71ab135b032748` | 2 identical builds, from a bf16 intermediate (`3edac431…`, 338 tensors bit-identical to HF) |
+
+The laptop builds (E02, 2026-12-21) differ only in `general.*` metadata, 544–608 bytes.
+
+### Slots (D015)
+
+Measured 2026-12-22 15:42–17:22 EST, before any E01 run (`runs/safim/slotcheck-20261222/`, decision `runs/e01-20261222/slot-decision.json`). 0.5B Q4_K_M, SAFIM fast subset (1,060 ids), greedy, CUDA build. Agreement between two runs on the same items:
+
+| Pair | infill: raw output / completion / pass | standard: raw / completion / pass |
+| --- | --- | --- |
+| 1 slot vs 1 slot (repeat) | 100% / 100% / 100% | 100% / 100% / 100% |
+| 1 slot vs 8 one-slot servers | 100% / 100% / 100% | 100% / 100% / 100% |
+| 8 slots vs 8 slots (repeat) | 77.5% / 84.9% / 97.9% | 72.4% / 81.5% / 97.5% |
+| 1 slot vs 8 slots (two pairs) | 77.8%, 76.0% / 83.8%, 83.6% / 97.4%, 97.2% | 70.2%, 70.8% / 80.0%, 80.2% / 97.5%, 97.4% |
+
+- With 8 slots, a quarter of greedy outputs depend on which requests share the batch. Fast-subset pass counts moved by 2 of 1,060 items between identical 8-slot runs (418 vs 416 infill, 375 vs 377 standard) and by up to 6 against 1 slot (1 slot: 416 infill and 381 standard in every run).
+- **Decision (rule fixed in D015):** pooled 1-vs-8-slot raw agreement 73.7% < 99%, so every quality eval runs with **1 slot per server**. Several one-slot servers side by side give bit-identical outputs (100%), so throughput comes from servers: 8 one-slot servers ran at 8.9–18.1 items/s, one server (1 or 8 slots) at 2.1–7.8 on the loaded host.
+- Post-fix CPU smoke (24 items per mode): 1 slot repeated 24/24 and 24/24, 4 slots 19/24 and 18/24, so the effect is not specific to CUDA and was not caused by the RAM fault.
 
 ### Results
 
-None yet. These tables are filled in once the runs finish; every cell will carry a date, commit and run directory.
+0.5B Q4\_K\_M complete (generation 2026-12-22 22:22 – 2026-12-23 01:24 UTC across the OOM restart; scoring done 02:11 UTC); the other three models are running. pass@1 in % with a 95% Wilson interval; the average carries ±1.96·√(ΣSE²)/3. Runs `runs/safim/qwen2.5-coder-0.5b-q4_k_m/{infill,standard}/<split>/`; table: `uv run python -m tercel.eval.e01_report safim --mode <mode>`.
 
 | Model | Mode | block | control | api | **avg(b,c,a)** | block_v2 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 0.5B bf16 | infill | | | | | |
-| 0.5B Q8_0 | infill | | | | | |
-| 0.5B Q4_K_M | infill | | | | | |
-| 1.5B Q4_K_M | infill | | | | | |
-| 0.5B bf16 | standard | | | | | |
-| 0.5B Q8_0 | standard | | | | | |
-| 0.5B Q4_K_M | standard | | | | | |
-| 1.5B Q4_K_M | standard | | | | | |
+| 0.5B bf16 | infill | running | | | | |
+| 0.5B Q8_0 | infill | running | | | | |
+| 0.5B Q4_K_M | infill | 29.43 [28.5, 30.4] | 38.22 [37.2, 39.3] | 49.35 [43.8, 54.9] | **39.00 ± 1.91** | 35.42 [34.0, 36.8] |
+| 1.5B Q4_K_M | infill | queued | | | | |
+| 0.5B bf16 | standard | queued | | | | |
+| 0.5B Q8_0 | standard | queued | | | | |
+| 0.5B Q4_K_M | standard | 24.60 [23.7, 25.5] | 37.94 [36.9, 39.0] | 50.32 [44.8, 55.9] | **37.62 ± 1.91** | 29.91 [28.6, 31.2] |
+| 1.5B Q4_K_M | standard | queued | | | | |
 
-**Fast-subset tracking** (`configs/fast_eval_safim.json`, 1,060 ids; `python -m tercel.eval.safim_fast track`): fast estimate ± SE against the full score for each model and split, and the model-to-model gaps under both. To be filled from the same runs.
+0.5B Q4\_K\_M details:
+- **Per language** (cpp / java / python / C#): infill block 21.4 / 37.1 / 44.6 / 46.1, control 35.6 / 40.6 / 37.5 / 52.4, api 32.7 / 62.5 / 51.4 / 38.1; standard block 17.6 / 30.8 / 39.8 / 37.8, control 35.9 / 39.4 / 39.3 / 47.8.
+- **Editor post-processing** (`passed_vscode`, infill): the three-split average falls from 39.00 to 38.47.
+- **Failures (infill block, 6,197 failed items):** wrong answer 3,936, mixed 845, compilation error 627, runtime error 295, time limit 225, empty 188, memory limit 81. ExecEval judges time and memory limits on a shared host (load average 40–80 during scoring), so a few borderline items may depend on load.
+- **Prompt length:** the server caps infill prompts at 768 + 254 tokens plus the header (mean 784–822, max 1,168); standard prompts go whole (mean 959–1,077, max 15,866).
+- **infill vs standard:** infill is higher on block (+4.8 points) and block_v2 (+5.5), and equal within the intervals on control and api. Not explained yet.
+- **Against published numbers** (bf16 base model, greedy; table below): our Q4\_K\_M `standard` average, 37.62, is close to C³-Bench's 37.3 and SRI-Coder's 36.5 for bf16: block 24.6 (theirs 24.3 / 24.6), control 37.9 (37.9 / 37.2), api 50.3 (49.7 / 47.7), block_v2 29.9 (SRI-Coder 30.5). The bf16 row will separate quantization from setup differences.
+
+**Fast-subset tracking** (`configs/fast_eval_safim.json`, 1,060 ids; `python -m tercel.eval.safim_fast track`): fast estimate ± SE against the full score for each model and split, and the model-to-model gaps under both. Runs automatically once all four models are scored (`runs/e01-20261222/fast-track-*.json`).
 
 **Published numbers** (re-checked 2026-12-22). The SAFIM leaderboard lists only Qwen2.5-Coder-32B among Qwen models (block 61.05, control 74.64, api 77.74, average 71.15; SAFIM's sampled protocol, T = 0.2, top-p 0.95). Two 2026 papers report FIM-prompted, greedy SAFIM numbers for the small base models (bf16/HF or vLLM; no quantization; longer generation limits than our 128 tokens), the closest comparison for our `standard` mode at bf16:
 
@@ -78,7 +103,10 @@ None yet. These tables are filled in once the runs finish; every cell will carry
 ### Deviations from protocol
 
 - **From SAFIM's published protocol:** greedy decoding instead of one sample at T = 0.2 and top-p 0.95 (D011); no prompt truncation in `standard` mode (SAFIM's HF wrappers cut at 2,048 or 4,096 tokens from the right); llama-server instead of HF transformers.
-- **From the plan:** quality is measured on the workstation, not the XPS (D009). The run is postponed until the workstation's RAM is fixed.
+- **From the plan:** quality is measured on the workstation, not the XPS (D009); run after the RAM fix (D023).
+- **Server slots and count:** 1 slot per server instead of the protocol's `-np 8` (the D015 rule; measurement above). The first launch ran 8 one-slot servers; after the OOM stop, 4.
+- **OOM stop and restart (2026-12-22):** the first launch (17:22 EST) used `-c 32768` and llama-server's default 8 GiB host prompt cache per server. Each server's anonymous RSS grew to ~3.1 GB, and at 17:26 and 17:37 the kernel OOM killer took two of them (plus desktop and docker processes); both 0.5B Q4_K_M SAFIM generations stopped partway (infill block 2,669, standard block 2,691 items). The queue was stopped at 19:08 and restarted at 19:09 inside a 16 GB memory-capped scope with `--cache-ram 0` and `-c 16384` (the longest SAFIM prompt is 15,866 tokens + 128 generated). Generation resumes item by item; records are written only for completed requests, so the items generated before the stop are kept.
+- **The flag change doesn't change outputs:** on the fast subset, 4 servers with `-c 16384 --cache-ram 0` reproduce the first 1-slot run (`-c 32768`, default cache) in 1,060/1,060 raw outputs in both modes (`runs/e01-20261222/flagcheck-safim-{infill,standard}.json`); a single-server test gave 80/80 for three flag sets (`runs/e01-20261222/rss_test.json`).
 
 ### Takeaways
 
@@ -86,9 +114,9 @@ None yet.
 
 ## Other metrics
 
-Owned by the EvalSets harness. Definitions and construction are in [eval-sets.md](../eval-sets.md). The models are the four baseline GGUFs listed under [SAFIM → Environment](#environment) (laptop builds, copied to `data/gguf/` after the RAM fix).
+Owned by the eval-sets harness. Definitions and construction are in [eval-sets.md](../eval-sets.md). The models are the four baseline GGUFs listed under [SAFIM → Environment](#environment) (workstation builds, D023).
 
-**Status: blocked by the workstation RAM fault (2026-12-20).** No baseline numbers have been produced. The eval sets were built on the workstation before the fault was found. They were built twice with byte-identical outputs, and their sha256 values are recorded in the [EvalSets worklog](../journal/worklogs/2026-12-20-EvalSets.md), Section 4. After the fix, rebuild them and compare against those hashes before any run.
+**Status (2026-12-22):** the sets were rebuilt post-fix (twice, identical hashes; the ring-16 variants are byte-identical to the pre-fix v1 files) and the runs are in the E01 queue. Own-repo and abstain now use the 8-chunk `-v2` sets (D021).
 
 ### Protocol (fixed before running, 2026-12-20)
 
@@ -125,15 +153,17 @@ Outputs: `runs/{realfim,ownrepo,abstain}/$M-*/summary.json` and per-item JSONL. 
 
 ### Results
 
-None yet (blocked; see Status).
+0.5B Q4\_K\_M complete (2026-12-22/23, workstation, CUDA `6a72ead81`, `-np 1`); the other models are queued. Runs: `runs/realfim/<model>-baseline/` (Q4\_K\_M: 2026-12-22 22:38–23:40 UTC, `-c 65536`, default host cache; flags shown not to matter, see Deviations), `runs/ownrepo/<model>-full/`, `runs/abstain/<model>-full/` (2026-12-23 01:24–01:38 UTC). Intervals are 95%: Wilson for rates, percentile bootstrap over items for mean perplexity. Table: `uv run python -m tercel.eval.e01_report other`.
 
 | Model | Real-FIM add ppl (mean) | Real-FIM edit ppl (mean) | Own-repo EM strict, editor / argmax | EM normalized, editor | Suppression, editor | Unwanted (abstain), editor / argmax |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0.5B bf16 | – | – | – | – | – | – |
 | 0.5B Q8\_0 | – | – | – | – | – | – |
-| 0.5B Q4\_K\_M | – | – | – | – | – | – |
+| 0.5B Q4\_K\_M | 1.358 [1.333, 1.386] (median 1.256, pooled 1.221; 995 scored, 5 middles > 4,096 tokens skipped) | 1.280 [1.262, 1.299] (median 1.220, pooled 1.220; 1,000) | 24.00 [21.2, 27.1] / 24.25 [21.4, 27.3] | 24.00 [21.2, 27.1] | 5.62 [4.2, 7.4] (argmax 1.12) | 29.62 [26.6, 32.9] (own 32.2, public 27.0) / 48.00 [44.6, 51.5] (own 58.2, public 37.8) |
 | 1.5B Q4\_K\_M | – | – | – | – | – | – |
 
 ### Deviations from protocol
 
-None yet.
+- **Sets:** own-repo `ownrepo-v2.jsonl` and abstain `abstain-v2.jsonl` (8-chunk ring, D021) instead of the v1 files named above (16 chunks); same items and cursors, only the extra context differs.
+- **Server:** `-np 1` (the D015 measurement under SAFIM → Slots), `-c 16384` and `--cache-ram 0` (after the OOM stop; see SAFIM → Deviations) instead of `-np 8 -c 65536`. 16,384 tokens hold every prompt: the largest measured is 10,809 (abstain ring 16), and /infill keeps up to 15,104 tokens of extra context. The 0.5B Q4_K_M Real-FIM baseline run was made with `-c 65536` and the default cache before the change; a re-run of its 200-item fast subset with the new flags gave bit-identical log-probs (200/200), and own-repo ring 16 gave identical outputs for 800/800 items in both modes.
+- **First launch bug:** the ring-8 own-repo and abstain runs failed once (they looked for a nonexistent `-ring0` file because `--ring-chunks` defaulted to 0); fixed and re-run in the restarted queue.
