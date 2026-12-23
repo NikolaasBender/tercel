@@ -432,4 +432,20 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Also from E16:**
   - **Distillation learning rate:** lr ≥ 1e-4. At 1e-5 the student barely leaves its surgery state; at 1e-4, 27 steps take its floor from top-1 0.44 to 0.97.
   - **E03 slowdown explained:** the post-fix throughput drop came from host load, not the DIMM layout. On a nearly idle host the same 4096 × 4 step ran at 5,889 tok/s, against 5,082 at load 31.
-- **Consequences:** amends D033's gating rule for future checks. The Gate 0 verdict stands: the 20-prompt screen passed at 1.78×, and a 50-prompt confirmation is running (`runs/parity/gate0-e16-t3600-limit50.out`). C14 is refined: the untrained student is chaotic, a few dozen steps cure that, and what's left is a small floor that grows with training.
+- **Consequences:** amends D033's gating rule for future checks. The Gate 0 verdict stands: the 20-prompt screen passed at 1.78× and the 50-prompt confirmation reproduced 1.78× (E04). C14 is refined: the untrained student is chaotic, a few dozen steps cure that, and what's left is a small floor that grows with training.
+
+## D036 Adopt the int8 GEMM (patch 0007) into the shared fork; D030's prompt-processing risk is retired
+
+- **Date:** 2026-12-23
+- **Evidence (E17, Kernel2):**
+  - **Speed:** on the laptop at 4 threads, pp512 is 1,390 / 1,309 tok/s against Q4\_K\_M's 471 / 460 (two rounds): 2.8–3.0×, and 3.1–3.9× at 8 threads. tg is also ahead (110 vs 80).
+  - **Student exactness:** bit-identical to the per-row path on all 200 parity prompts (AVX2, workstation).
+  - **AVX512-VNNI kernel:** 20/20 unit tests pass, each GEMM row bit-identical to the row path. A deliberately broken kernel fails 7 cases.
+  - **Stock Qwen:** upstream and the fork are bit-identical on 155,134/155,134 positions.
+  - **D030's gap was understated:** the old path was 42% slower than Q4\_K\_M in the same session, not 24%. D030's Q4\_K\_M run started with no cool-down.
+- **Decision:**
+  - Fast-forward `tercel/qwen2-subln-ternary` to `tercel/pp-wip` (`5920ed90d`; patches 0001–0007), then rebuild and verify the shared `build-cpu` and `build-cuda`.
+  - **Timing:** after the E15 CPU quality arms finish, so no eval switches binaries mid-run; 0007 doesn't change the Q4\_K\_M path, but the binary still shouldn't change mid-run. Rebuild `build-cuda` only between Teacher's GPU evals.
+  - **Laptop:** ternary runs, E12 included, use the `llama.cpp-tercel-pp` worktree build.
+- **Open:** the end-to-end AVX-512 logits comparison on the laptop stopped at 130/200 prompts (per-row pass only) when the laptop went offline. Run `runs/kernel2/laptop_hash.sh` when it's back; E12 depends on it.
+- **Consequences:** D030 is amended. Prompt processing no longer threatens C04; the remaining C04 risk is E12's back-to-back time-to-suggestion with a trained student. C17 holds only for stock kernels; C18 records the new result. Further speed-ups would come from upstream code shared with Q4\_K\_M: flash attention (~24% of pp512), RMS norm (~8%) and SwiGLU (~5%).
