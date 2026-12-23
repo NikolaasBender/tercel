@@ -487,3 +487,28 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Launch:** after E06 writes `checkpoints/teacher-0.5b-sft` and the keep/reject verdict is in; if the verdict is reject, the teacher path switches to stock (a config edit). Driver: `src/tercel/train/e07.sh`.
 - **Risk:** FlexAttention with activation checkpointing on the student has never been run on CUDA here. The fallback is `attn = "sdpa"`, recorded as a deviation.
 - **Consequences:** E07 replaces the plan's arm set. Phase 5's warm-up uses the same trainer with `teacher = ""` (CE only).
+
+## D039 Teacher selection widened to three candidates, pre-registered before E06's final evals
+
+- **Date:** 2026-12-23, 14:30 EST. E06 is at 200M of 500M tokens, and no final eval has run.
+- **Evidence:** E06's validation CE got worse after 50M tokens, while fast SAFIM crept up.
+
+  | E06 tokens | val CE FIM | val CE L2R | fast SAFIM vs stock |
+  | --- | --- | --- | --- |
+  | 0 (stock) | 0.924 | 0.951 | 39.53 |
+  | 50M | 0.794 | 0.953 | – |
+  | 100M | 0.798 | 0.964 | 40.29 (+0.75 [−1.46, +2.96]) |
+  | 150M | 0.801 | 0.972 | – |
+  | 200M | 0.804 | 0.976 | 40.87 (+1.33 [−1.03, +3.70]) |
+
+  - **The 50M-token E05 arm beats every E06 checkpoint so far:** 0.778 / 0.938 val CE and +3.39 [+1.41, +5.37] fast SAFIM at lr 5e-6. It ran a full cosine schedule inside its 50M tokens.
+  - **Forgetting:** E06's rising L2R CE is the forgetting signal D037 named. E06 may still recover as its cosine decays.
+- **Decision:** E06 runs to completion as planned. The teacher is then chosen from **three candidates**: stock, `e05-lr5e-6` (final, 50M tokens) and E06 final (500M).
+  1. Each candidate gets the same full eval set on the E01 harness, as bf16 GGUFs, paired on the same items: full SAFIM in both modes, Real-FIM, own-repo-v2 and abstain-v2. Stock's numbers already exist from E01.
+  2. **Primary:** SAFIM infill avg(b,c,a). The best candidate wins if it beats the runner-up by at least 2 points, or by a paired 95% CI that excludes 0.
+  3. **Otherwise:** among the candidates that beat stock, pick by own-repo EM (editor mode), then Real-FIM add-ppl. If none beats stock, keep stock (C08 refuted).
+  4. A fine-tuned candidate is kept only if it beats stock on the primary metric under the same rule. This is the plan's rule, unchanged.
+- **Consequences:**
+  - About 2 h more GPU eval time, after E06's evals. E07 launches once the teacher is chosen.
+  - The E06 page records this deviation before its final results.
+  - Either fine-tuned winner gets saved as `checkpoints/teacher-0.5b-sft` (HF + GGUF + SHA256SUMS); the other candidate stays under `runs/teacher/`.
