@@ -1,6 +1,6 @@
 # E01: Baselines (Qwen2.5-Coder-0.5B at bf16, Q8_0 and Q4_K_M; 1.5B at Q4_K_M)
 
-- **Status:** running (post-RAM-fix, 2026-12-22). Infrastructure re-verified and eval sets rebuilt ([Evals2 worklog](../journal/worklogs/2026-12-22-Evals2.md)). The D015 slot measurement started 15:42 EST (`runs/safim/slotcheck-20261222/`); `runs/e01-20261222/after-slotcheck.sh` applies its rule and then runs the queue (0.5B Q4_K_M first). No post-fix number yet. Progress: `runs/e01-20261222/progress.txt`; tables: `uv run python -m tercel.eval.e01_report {safim,other}`.
+- **Status:** done (2026-12-23), except `realfim hf-check`, which is queued behind another agent's GPU job (see Other metrics → Results). Post-RAM-fix runs, 2026-12-22 22:22 – 2026-12-23 08:44 UTC; [Evals2 worklog](../journal/worklogs/2026-12-22-Evals2.md). Tables: `uv run python -m tercel.eval.e01_report {safim,other,paired}`.
 - **Phase:** 0 ([plan](../plan.md))
 - **Paper:** baseline table; the success criterion "SAFIM pass@1, averaged over block, control and api: equal or higher" than 0.5B Q4_K_M.
 
@@ -66,28 +66,58 @@ Measured 2026-12-22 15:42–17:22 EST, before any E01 run (`runs/safim/slotcheck
 
 ### Results
 
-0.5B Q4\_K\_M complete (generation 2026-12-22 22:22 – 2026-12-23 01:24 UTC across the OOM restart; scoring done 02:11 UTC); the other three models are running. pass@1 in % with a 95% Wilson interval; the average carries ±1.96·√(ΣSE²)/3. Runs `runs/safim/qwen2.5-coder-0.5b-q4_k_m/{infill,standard}/<split>/`; table: `uv run python -m tercel.eval.e01_report safim --mode <mode>`.
+All four models, both modes, every item (block 8,781, control 8,629, api 310, block_v2 4,571), 2026-12-22 22:22 – 2026-12-23 08:44 UTC (0.5B Q4\_K\_M first, across the OOM restart). pass@1 in % with a 95% Wilson interval; the average carries ±1.96·√(ΣSE²)/3. `vscode-post` = the three-split average after llama.vscode's full display filter (`passed_vscode`, infill only). Runs `runs/safim/<model>/<mode>/<split>/`; table: `uv run python -m tercel.eval.e01_report safim --mode <mode>`.
 
-| Model | Mode | block | control | api | **avg(b,c,a)** | block_v2 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 0.5B bf16 | infill | running | | | | |
-| 0.5B Q8_0 | infill | running | | | | |
-| 0.5B Q4_K_M | infill | 29.43 [28.5, 30.4] | 38.22 [37.2, 39.3] | 49.35 [43.8, 54.9] | **39.00 ± 1.91** | 35.42 [34.0, 36.8] |
-| 1.5B Q4_K_M | infill | queued | | | | |
-| 0.5B bf16 | standard | queued | | | | |
-| 0.5B Q8_0 | standard | queued | | | | |
-| 0.5B Q4_K_M | standard | 24.60 [23.7, 25.5] | 37.94 [36.9, 39.0] | 50.32 [44.8, 55.9] | **37.62 ± 1.91** | 29.91 [28.6, 31.2] |
-| 1.5B Q4_K_M | standard | queued | | | | |
+| Model | Mode | block | control | api | **avg(b,c,a)** | block_v2 | vscode-post avg |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.5B bf16 | infill | 30.16 [29.2, 31.1] | 39.97 [38.9, 41.0] | 51.94 [46.4, 57.4] | **40.69 ± 1.91** | 36.84 [35.5, 38.2] | 40.04 |
+| 0.5B Q8_0 | infill | 29.83 [28.9, 30.8] | 39.90 [38.9, 40.9] | 52.58 [47.0, 58.1] | **40.77 ± 1.91** | 36.71 [35.3, 38.1] | 40.13 |
+| 0.5B Q4_K_M | infill | 29.43 [28.5, 30.4] | 38.22 [37.2, 39.3] | 49.35 [43.8, 54.9] | **39.00 ± 1.91** | 35.42 [34.0, 36.8] | 38.47 |
+| 1.5B Q4_K_M | infill | 41.24 [40.2, 42.3] | 51.86 [50.8, 52.9] | 65.48 [60.0, 70.6] | **52.86 ± 1.83** | 46.88 [45.4, 48.3] | 51.98 |
+| 0.5B bf16 | standard | 26.65 [25.7, 27.6] | 39.56 [38.5, 40.6] | 49.35 [43.8, 54.9] | **38.52 ± 1.91** | 32.36 [31.0, 33.7] | — |
+| 0.5B Q8_0 | standard | 26.77 [25.9, 27.7] | 39.58 [38.5, 40.6] | 50.00 [44.5, 55.5] | **38.78 ± 1.91** | 32.16 [30.8, 33.5] | — |
+| 0.5B Q4_K_M | standard | 24.60 [23.7, 25.5] | 37.94 [36.9, 39.0] | 50.32 [44.8, 55.9] | **37.62 ± 1.91** | 29.91 [28.6, 31.2] | — |
+| 1.5B Q4_K_M | standard | 39.53 [38.5, 40.6] | 52.61 [51.6, 53.7] | 65.81 [60.4, 70.9] | **52.65 ± 1.83** | 45.81 [44.4, 47.3] | — |
+
+**Paired differences** on the same items (three-split average, points, 95% CI from the paired SE; `e01_report paired`). The unpaired ±1.9 above is dominated by api's 310 items; pairing removes the item variance shared by the models.
+
+| Pair | infill | standard |
+| --- | --- | --- |
+| Q8_0 − bf16 | +0.08 [−0.37, +0.53] | +0.26 [−0.28, +0.80] |
+| Q4_K_M − bf16 | −1.69 [−2.76, −0.62] | −0.90 [−2.00, +0.20] |
+| Q4_K_M − Q8_0 | −1.77 [−2.84, −0.70] | −1.16 [−2.26, −0.06] |
+| 1.5B Q4_K_M − 0.5B Q4_K_M | +13.86 | +15.03 |
 
 0.5B Q4\_K\_M details:
 - **Per language** (cpp / java / python / C#): infill block 21.4 / 37.1 / 44.6 / 46.1, control 35.6 / 40.6 / 37.5 / 52.4, api 32.7 / 62.5 / 51.4 / 38.1; standard block 17.6 / 30.8 / 39.8 / 37.8, control 35.9 / 39.4 / 39.3 / 47.8.
 - **Editor post-processing** (`passed_vscode`, infill): the three-split average falls from 39.00 to 38.47.
 - **Failures (infill block, 6,197 failed items):** wrong answer 3,936, mixed 845, compilation error 627, runtime error 295, time limit 225, empty 188, memory limit 81. ExecEval judges time and memory limits on a shared host (load average 40–80 during scoring), so a few borderline items may depend on load.
 - **Prompt length:** the server caps infill prompts at 768 + 254 tokens plus the header (mean 784–822, max 1,168); standard prompts go whole (mean 959–1,077, max 15,866).
-- **infill vs standard:** infill is higher on block (+4.8 points) and block_v2 (+5.5), and equal within the intervals on control and api. Not explained yet.
-- **Against published numbers** (bf16 base model, greedy; table below): our Q4\_K\_M `standard` average, 37.62, is close to C³-Bench's 37.3 and SRI-Coder's 36.5 for bf16: block 24.6 (theirs 24.3 / 24.6), control 37.9 (37.9 / 37.2), api 50.3 (49.7 / 47.7), block_v2 29.9 (SRI-Coder 30.5). The bf16 row will separate quantization from setup differences.
+- **infill vs standard (all models):** infill is higher on block (bf16 +3.5, Q8_0 +3.1, Q4_K_M +4.8, 1.5B +1.7 points) and block_v2 (+4.5, +4.6, +5.5, +1.1), and about equal on control and api. Not explained yet.
+- **Against published numbers:** see Takeaways.
 
-**Fast-subset tracking** (`configs/fast_eval_safim.json`, 1,060 ids; `python -m tercel.eval.safim_fast track`): fast estimate ± SE against the full score for each model and split, and the model-to-model gaps under both. Runs automatically once all four models are scored (`runs/e01-20261222/fast-track-*.json`).
+**Fast-subset tracking** (`configs/fast_eval_safim.json`, 1,060 ids, chosen before any model output; `runs/e01-20261222/fast-track-{infill,standard}.json`). Fast estimate (stratified, finite-population SE) against the full score, three-split average:
+
+| Model | infill: full / fast ± SE (fast − full) | standard: full / fast ± SE (fast − full) |
+| --- | --- | --- |
+| 0.5B bf16 | 40.69 / 39.55 ± 1.23 (−1.13) | 38.52 / 37.47 ± 1.22 (−1.05) |
+| 0.5B Q8_0 | 40.77 / 39.10 ± 1.23 (−1.67) | 38.78 / 37.68 ± 1.22 (−1.10) |
+| 0.5B Q4_K_M | 39.00 / 38.81 ± 1.24 (−0.19) | 37.62 / 36.35 ± 1.19 (−1.27) |
+| 1.5B Q4_K_M | 52.86 / 54.40 ± 1.31 (+1.54) | 52.65 / 52.73 ± 1.31 (+0.08) |
+
+Gaps between models, full vs fast, with the fast subset's **paired** SE (same 1,060 items for both models; three-split average):
+
+| Gap | infill full / fast ± paired SE | standard full / fast ± paired SE |
+| --- | --- | --- |
+| Q4_K_M − bf16 | −1.69 / −0.75 ± 0.75 | −0.90 / −1.12 ± 0.93 |
+| Q4_K_M − Q8_0 | −1.77 / −0.30 ± 0.76 | −1.16 / −1.34 ± 0.91 |
+| Q8_0 − bf16 | +0.08 / −0.45 ± 0.38 | +0.26 / +0.22 ± 0.38 |
+| 1.5B − 0.5B Q4_K_M | +13.86 / +15.60 ± 1.28 | +15.03 / +16.38 ± 1.34 |
+
+- Every fast estimate is within 1.4 SE of its full score (largest: Q8_0 infill, −1.67 with SE 1.23). block_v2 (150 items, SE about 4) is the noisiest split; api is included whole, so its fast and full scores are equal.
+- **Ranking:** preserved in `standard` (Q8_0 > bf16 > Q4_K_M, 1.5B far ahead). In `infill`, bf16 and Q8_0 swap places, but their full gap is 0.08 points, i.e. a tie.
+- **Gaps:** the subset reproduces the 1.5B-vs-0.5B gap (overestimating it by 1.3–2.7 points, within about 2 paired SE) and the sign of every 0.5B quantization gap except Q8_0 − bf16 in infill (a tie). With a paired SE of 0.75–0.93, it resolves differences of about 2 points (2 SE); the 1–2-point quantization gaps are at its noise level.
+- **Fitness for sweeps:** the fast subset ranks configurations correctly when they differ by ≥ 2 points on the three-split average, using 4.8% of the items (1,060 of 22,291). Differences under about 2 points need the full set.
 
 **Published numbers** (re-checked 2026-12-22). The SAFIM leaderboard lists only Qwen2.5-Coder-32B among Qwen models (block 61.05, control 74.64, api 77.74, average 71.15; SAFIM's sampled protocol, T = 0.2, top-p 0.95). Two 2026 papers report FIM-prompted, greedy SAFIM numbers for the small base models (bf16/HF or vLLM; no quantization; longer generation limits than our 128 tokens), the closest comparison for our `standard` mode at bf16:
 
@@ -110,7 +140,24 @@ Measured 2026-12-22 15:42–17:22 EST, before any E01 run (`runs/safim/slotcheck
 
 ### Takeaways
 
-None yet.
+**The bar for the student:** 0.5B Q4\_K\_M, `infill`, three-split average **39.00** (block 29.43, control 38.22, api 49.35). In `standard` mode it is 37.62.
+
+**Pre-registered hypotheses** (Protocol, 2026-12-20):
+
+| Hypothesis | Outcome | Verdict |
+| --- | --- | --- |
+| bf16 ≥ Q8_0 ≥ Q4_K_M; Q8_0 within noise of bf16 | Q8_0 − bf16 = +0.08 (infill) and +0.26 (standard), CIs include 0 | **Held** (Q8_0 and bf16 tie) |
+| Q4_K_M lower by at most about 1–2 points | Q4_K_M − bf16 = −1.69 [−2.76, −0.62] (infill), −0.90 [−2.00, +0.20] (standard) | **Held** |
+| 1.5B Q4_K_M clearly above every 0.5B variant | +12.1 to +13.9 points over the best 0.5B (infill), +13.9 to +15.0 (standard) | **Held** |
+| block_v2 (post-cutoff) lower than block for every model | block_v2 is **higher** than block for all 4 models in both modes (e.g. bf16 infill 36.84 vs 30.16; 1.5B 46.88 vs 41.24) | **Refuted.** SRI-Coder's published numbers show the same (0.5B 30.5 vs 24.6). block_v2 is a different item draw, so "later than the cutoff" doesn't translate into "harder" here. |
+
+**Against published numbers (bf16, `standard`, greedy FIM prompts):** our 0.5B bf16 scores 26.65 / 39.56 / 49.35, average **38.52**, against C³-Bench's 24.3 / 37.9 / 49.7 (37.3) and SRI-Coder's 24.6 / 37.2 / 47.7 (36.5). Ours is 1.2–2.0 points higher on the average: about +2 on block and control, and within api's ±5.5-point interval. block_v2 32.36 vs SRI-Coder's 30.5. For 1.5B, our Q4\_K\_M (39.53 / 52.61 / 65.81, average 52.65) matches SRI-Coder's bf16 (38.9 / 52.6 / 64.8, 52.1); C³-Bench's 1.5B control score (39.6) is 13 points below both and looks like an outlier. The setups differ (runtime llama-server vs vLLM, 128 vs 256 or 1,024 new tokens, no truncation vs unstated), so we read this as agreement within about 2 points, with our harness on the generous side. Nothing suggests a harness error.
+
+**Other observations:**
+- Q8_0 is free and Q4_K_M costs about 1–2 points on SAFIM. That is the quantization cost the student's target already includes.
+- llama.vscode's display filter costs 0.5–0.9 points of average pass@1 in infill mode.
+- With 8 server slots, a quarter of greedy outputs change with batch composition (Slots, above). Any greedy llama-server benchmark that batches requests has run-to-run noise of a few tenths of a point on top of sampling error.
+- The fast subset is fit for sweeps that look for ≥ 2-point differences; finer comparisons need the full set (Fast-subset tracking, above).
 
 ## Other metrics
 

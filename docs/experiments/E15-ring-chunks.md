@@ -1,6 +1,6 @@
 # E15: llama.vscode ring size (4 / 8 / 16 chunks): latency against quality
 
-- **Status:** ready to run. The latency arms need the laptop, which has been offline on Tailscale since about 09:00 EST on 2026-12-22. Quality arms: sets built and verified (2026-12-22); the runs are queued in `runs/e01-20261222/queue.sh` right after 0.5B Q4_K_M's E01 runs (progress: `runs/e01-20261222/progress.txt`; tables: `uv run python -m tercel.eval.e01_report e15`).
+- **Status:** done for 0.5B Q4\_K\_M, latency and quality. The student arms come in Phase 6.
 - **Phase:** 0 (latency), then 6 (student)
 - **Paper:** [C15](../../paper/claims.md#c15), [D021](../decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)
 
@@ -57,9 +57,17 @@ Paired differences against ring 8 (same items; points with a paired-SE 95% inter
 
 The public abstain items carry no ring, so the "abstain all" differences come only from the own half.
 
-### Latency
+### Latency (laptop, 2026-12-23)
 
-Not run (laptop offline).
+Laptop XPS 13 9310, llama.cpp `6a72ead8` native build, the E02 replay protocol (9 sessions, 3,436 keystrokes, the extension's shipped server flags), with `--ring-n-chunks N`. Ring 8 and ring 4 ran 04:01–05:48 UTC with `ollama` stopped; ring 16 is E02 run 2 (2026-12-22 01:44–03:21 UTC, same laptop state). Summaries come from `python3 -m tercel.eval.latency summarize` on the laptop (parent, about 08:55 UTC); medians with a session-bootstrap 95% CI. The memory sampler (`memlog-e02e15.txt`) gives per-run windows.
+
+| Ring | Model | Main requests | Median time to suggestion (ms) [95% CI] | p90 (ms) | warm / cold median (ms) | Suggestions shown | MemAvailable min / median (MB); load1 median |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 | 0.5B Q4\_K\_M | 272 | **1,667** [1,443, 1,797] | 4,524 | 1,491 / 4,349 | 43 | 6,204 / 7,139; 3.05 |
+| 8 | 0.5B Q4\_K\_M | 213 | **2,050** [1,687, 2,410] | 6,206 | 1,707 / 5,670 | 28 | 4,033 / 5,390; 3.17 |
+| 16 | 0.5B Q4\_K\_M | 211 | **2,570** [1,789, 3,044] | 7,670 | 2,190 / 6,446 | 27 | 3,579 / 5,011; 3.60 |
+
+The other ring-8 baselines (the E02 reference) are on the E02 page. Each request processes about the same number of new prompt tokens (median 254–256) in every arm, so the savings come from the ring-buffer updates and cache-miss requests, not from the typed suffix. The per-arm memory figures show the laptop had more headroom in the ring-4 run (MemAvailable median 7.1 GB, against 5.0–5.4 GB in the other two). That may account for part of its gain.
 
 ## Deviations from protocol
 
@@ -69,6 +77,8 @@ Not run (laptop offline).
 ## Takeaways
 
 - **Quality (0.5B Q4\_K\_M only; the student is still to come):** going from 16 to 8 chunks costs 2.0 points of own-repo exact match (95% CI 0.3–3.7, 48 discordant of 800). Going from 8 to 4 costs nothing measurable (+0.4, CI −1.0 to +1.8). Unwanted suggestions on abstain positions don't change detectably with ring size (−2.5 and −2.3 points, both CIs include 0). So the quality price of D021's 8-chunk preset is about 2 points of EM against the default 16, and on this evidence 4 chunks would cost no more than 8; the latency arms decide whether 4 is worth it.
+- **Latency (0.5B Q4\_K\_M):** median time to suggestion 2,570 → 2,050 → 1,667 ms for 16 → 8 → 4 chunks (−20%, then a further −19%). p90 falls from 7.7 to 6.2 to 4.5 s. Ring 4 also showed 43 suggestions, against 28 and 27, because fewer requests were cancelled by the next keystroke.
+- **The trade:** going from 16 to 8 chunks buys 0.5 s at the median for 2.0 EM points. Going from 8 to 4 buys another 0.38 s at no measurable quality cost on this model (EM +0.4, CI −1.0 to +1.8; unwanted −2.5, CI −5.2 to +0.2). On this evidence **ring 4 is a better preset than ring 8 for the 0.5B baseline**. It isn't yet known for the student, and the ring-4 run had more free memory on the laptop. Whether to change the D021 preset is a decision for Nick; the student arms (Phase 6) re-test it.
 - The ring roughly doubles the median prompt at each step (1.4k → 2.9k → 5.9k tokens), which is the cost the latency arms measure.
 
 ## Launch (laptop)

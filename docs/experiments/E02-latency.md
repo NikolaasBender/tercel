@@ -1,6 +1,6 @@
 # E02: Laptop latency baseline (time to suggestion in llama.vscode)
 
-- **Status:** done (run 2 is the reference; run 1 is kept below). Still open: checking the replay against a real capture.
+- **Status:** done. Run 3, with the tercel preset of 8 ring chunks (D021), is the reference. Runs 2 (16 chunks, as shipped) and 1 are kept below. Still open: checking the replay against the real capture's trigger behaviour.
 - **Phase:** 0 ([plan](../plan.md))
 - **Paper:** success criterion "median time to suggestion in llama.vscode: equal or lower" (latency claim)
 
@@ -50,7 +50,20 @@ Fixed 2026-12-20, before any laptop measurement.
 
 ## Results
 
-### Run 2 (reference): 2026-12-22 01:44–03:21 UTC, `ollama` stopped
+### Run 3 (reference, tercel preset, 8 ring chunks): 2026-12-23 04:01–05:28 UTC
+
+Same laptop, build, GGUFs and sessions as run 2; `sha256sum -c SHA256SUMS` passed. `ollama` was inactive. At the start MemAvailable was 7.6 GB and swap held 3.4 GB. The only protocol change is `--ring-n-chunks 8` ([D021](../decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)); each session's starting ring is trimmed to its newest 8 chunks. The memory sampler `memlog-e02e15.txt` gives per-run windows. Summaries come from `summarize` on the laptop (parent, 2026-12-23).
+
+| Model | Main requests | Errors | Median time to suggestion (ms) [95% CI] | p90 (ms) | warm / cold median (ms) | Shown | MemAvailable min / median (MB); load1 median |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.5B Q4\_K\_M | 213 | 0 | **2,050** [1,687, 2,410] | 6,206 | 1,707 / 5,670 | 28 | 4,033 / 5,390; 3.17 |
+| 0.5B Q8\_0 | 223 | 0 | **2,086** [1,703, 2,400] | 6,168 | 1,708 / 5,525 | 26 | 4,071 / 5,632; 3.30 |
+| 0.5B bf16 | 222 | 0 | **2,232** [1,869, 2,492] | 6,297 | 1,957 / 5,923 | 24 | 4,096 / 5,589; 3.47 |
+| 1.5B Q4\_K\_M | 163 | 0 | **3,377** [2,529, 4,497] | 12,527 | 3,093 / 11,660 | 13 | **944** / 2,940; 3.87 |
+
+At 8 chunks every 0.5B variant is 0.5–0.8 s faster at the median than at 16 (run 2), and p90 drops from 7.7–12.3 s to about 6.2 s. The 1.5B again ran with swap full and MemAvailable down to 944 MB. The ring-size comparison for Q4\_K\_M, including 4 chunks, is in [E15](E15-ring-chunks.md).
+
+### Run 2 (16 chunks, as shipped): 2026-12-22 01:44–03:21 UTC, `ollama` stopped
 
 Laptop, same build, GGUFs and sessions as run 1; `sha256sum -c SHA256SUMS` passed before the run. The only change was the laptop state: Nick stopped the `ollama` systemd service. Swap could not be cleared without sudo and started at 3.2 GB used. A `qemu-system-x86` VM (1.6 GB RSS), Firefox and claude-desktop were still resident.
 
@@ -99,7 +112,7 @@ Provisional until the replay is checked against the real capture.
 - **At 0.5B, quantization type changes latency only modestly in the shipped editor configuration.** Run 2 medians are 2.57 s (Q4\_K\_M), 2.70 s (Q8\_0) and 3.02 s (bf16). Run 1 gave 2.80, 2.95 and 3.00 s. The order Q4\_K\_M < Q8\_0 < bf16 held in both runs, but every pair of session-bootstrap CIs overlaps. Prompt processing dominates time to suggestion: n\_cmpl = 3 without prompt sharing, future requests contending for slot 0, and the suffix recomputed on every keystroke. Matrix-multiply speed during generation matters much less. For C04, the student has to win on prompt processing, not just generation.
 - **Run 2 was faster for Q4\_K\_M** (median 2.80 → 2.57 s, p90 9.7 → 7.7 s). Q8\_0 improved less and bf16 not at all. That fits the laptop's memory state mattering, but the CIs overlap, so two runs can't separate it from run-to-run noise. For E12, run baseline and student back to back in the same recorded state (ollama stopped, same apps resident, `meta.json` plus `memlog.txt`) rather than comparing against these numbers.
 - **1.5B Q4\_K\_M takes 4.0 s median and doesn't fit comfortably** alongside a normal desktop under the shipped preset (`-c 0`, 4 slots × 32k context, unified KV). In run 1 it was OOM-killed; in run 2 it ran with swap full.
-- **The reference for the success criterion:** 0.5B Q4\_K\_M at **2,570 ms median** (run 2).
+- **The reference for the success criterion:** 0.5B Q4\_K\_M at **2,050 ms median** with the tercel preset (run 3, 8 chunks). As shipped (16 chunks, run 2) it was 2,570 ms. E12 compares baseline and student at the same preset, back to back.
 
 ## Validating the replay against the real extension (manual, Nick)
 
