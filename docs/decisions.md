@@ -350,3 +350,42 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Determinism check:** outputs are identical to the earlier settings. SAFIM fast subset 1,060/1,060 in both modes; own-repo ring 16 800/800; Real-FIM fast 200/200 log-probs bit-identical.
   - **Latency is different:** latency measurements (E02, E15 latency) keep the editor's shipped server flags, because they measure the deployed behaviour.
 - **Consequences:** the Q4\_K\_M Real-FIM run and the ring-4 and ring-16 runs made with the old flags stand, since the outputs are identical. The scope's peak memory was 1.6 GB at the restart.
+
+## D030 Gate 0 status: serving passed, parity waits for E16; prompt-processing speed is now the main risk
+
+- **Date:** 2026-12-23
+- **Evidence:**
+  - **Noise floor:** PyTorch fp32 vs fp64 on the 608-step student gives top-1 0.884 and mean KL 0.0148 (50 prompts).
+  - **Kernel's per-row int8 activation path** (fork patches 0005–0006, gated on `qwen2.activation_int8_per_token`):
+    - Bit-identical to upstream on stock Qwen: 155,134/155,134 positions (`runs/parity/regression-rowq/summary.json`).
+    - With an F32 embedding and exact attention, it tracks the noise floor: 0.883 / 0.0149 after 80 of 200 prompts.
+    - With the Q8\_0 embedding: 0.857 / 0.0238.
+    - The 200-prompt run was killed by its own 8 GB cgroup cap at 80 prompts (03:06 EST). The cap did its job: nothing else was hit.
+  - **Laptop `llama-bench`** (i7-1185G7, 4 threads, pp512 / tg128, old fork path):
+    - the student processes prompts at 278.5 tok/s against 364.8 for Q4\_K\_M (−24%);
+    - it generates at 94.7 tok/s against 77.3 (+22%).
+  - **Workstation benches** ran under load averages of 40–45 and are too noisy to compare paths.
+- **Decision:**
+  1. Gate 0's serving half is **passed**. Its parity half stays open until E16 provides a student whose fp32-vs-fp64 noise floor is itself within the D014 thresholds. That parity run uses the per-row path, now the default in the shared fork branch.
+  2. **Prompt-processing speed is the main technical risk for C04.** Editor latency is mostly prompt processing (C15), and the ternary student is currently 24% slower at it than Q4\_K\_M.
+     - **Next kernel task:** an int8 × ternary GEMM for prompt batches on x86. The laptop has AVX512-VNNI (`avx512_vnni`, `avx512_vbmi`, `avx512bw`). The per-row int8 activations make this exact.
+     - **Measure:** laptop pp512, against Q4\_K\_M under identical conditions.
+     - **Target:** pp at least equal to Q4\_K\_M while keeping parity.
+  3. The Q8\_0 embedding costs measurable parity (0.857 against 0.883 with F32). Whether to ship F16/Q8\_0 or a better embedding format is decided by quality and size in Phase 6, not by parity alone.
+- **Consequences:** Phase 2 (teacher) can start in parallel. It needs no ternary inference and has the data it needs (teacher shards). The plan's "nothing trains until Gate 0" was meant to protect against an un-servable student, and the student is servable; parity is now gated only by student maturity, so the teacher fine-tune isn't blocked by it. This is a deviation from the plan's ordering and Nick has to confirm it.
+
+## D031 E01 bars for the student, and how the fast subset is used
+
+- **Date:** 2026-12-23
+- **Decision** (Evals2's E01 analysis):
+  - **Student bars** (0.5B Q4\_K\_M):
+    - SAFIM `infill` average of block, control and api ≥ **39.00**;
+    - own-repo-v2 EM (`editor`) ≥ **24.00**;
+    - unwanted-suggestion rate (`editor`) ≤ **29.62%**;
+    - median time to suggestion (8 chunks) ≤ **2,050 ms**.
+  - **Fast subset (1,060 SAFIM items):** screens and ranks configurations in E05/E07 sweeps that differ by about 2 points or more on the three-split average. Finalists, and anything closer than about 2 points, are confirmed on the full set. Fast-subset results are reported as estimate ± SE, with candidates compared on the same items (paired SE about 0.8–0.9).
+  - **block\_v2:** the "block\_v2 < block" hypothesis was **refuted**: block\_v2 is higher for all four models in both modes, as in SRI-Coder. It is reported as a separate, later-dated split, with no assumption that it is harder.
+- **Evidence:**
+  - The fast-subset estimates fall within 1.4 SE of the full scores, with an SE on the average of 1.2–1.3 points. The ranking is preserved, except that bf16 and Q8\_0 (0.08 apart on the full set) swap in `infill`.
+  - Q4\_K\_M − bf16 on the same items: −1.69 [−2.76, −0.62] (`infill`), −0.90 [−2.00, +0.20] (`standard`).
+  - Our `standard`-mode bf16 average (38.52) is 1.2–2.0 above published bf16 figures. Our 1.5B Q4\_K\_M (52.65) matches SRI-Coder's bf16 (52.1).

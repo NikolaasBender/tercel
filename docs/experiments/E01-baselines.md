@@ -163,7 +163,7 @@ Gaps between models, full vs fast, with the fast subset's **paired** SE (same 1,
 
 Owned by the eval-sets harness. Definitions and construction are in [eval-sets.md](../eval-sets.md). The models are the four baseline GGUFs listed under [SAFIM → Environment](#environment) (workstation builds, D023).
 
-**Status (2026-12-22):** the sets were rebuilt post-fix (twice, identical hashes; the ring-16 variants are byte-identical to the pre-fix v1 files) and the runs are in the E01 queue. Own-repo and abstain now use the 8-chunk `-v2` sets (D021).
+**Status (2026-12-23):** done for all four models. The sets were rebuilt post-fix (twice, identical hashes; the ring-16 variants are byte-identical to the pre-fix v1 files). Own-repo and abstain use the 8-chunk `-v2` sets (D021). `realfim hf-check` is still queued (below).
 
 ### Protocol (fixed before running, 2026-12-20)
 
@@ -200,17 +200,30 @@ Outputs: `runs/{realfim,ownrepo,abstain}/$M-*/summary.json` and per-item JSONL. 
 
 ### Results
 
-0.5B Q4\_K\_M complete (2026-12-22/23, workstation, CUDA `6a72ead81`, `-np 1`); the other models are queued. Runs: `runs/realfim/<model>-baseline/` (Q4\_K\_M: 2026-12-22 22:38–23:40 UTC, `-c 65536`, default host cache; flags shown not to matter, see Deviations), `runs/ownrepo/<model>-full/`, `runs/abstain/<model>-full/` (2026-12-23 01:24–01:38 UTC). Intervals are 95%: Wilson for rates, percentile bootstrap over items for mean perplexity. Table: `uv run python -m tercel.eval.e01_report other`.
+All four models (2026-12-22 22:38 – 2026-12-23 08:44 UTC, workstation, CUDA `6a72ead81`, `-np 1`). Runs: `runs/realfim/<model>-baseline/`, `runs/ownrepo/<model>-full/`, `runs/abstain/<model>-full/`. The 0.5B Q4\_K\_M Real-FIM run used `-c 65536` and the default host cache (flags shown not to matter, see Deviations). Intervals are 95%: Wilson for rates, percentile bootstrap over items for mean perplexity. Real-FIM: add 995 items scored per model (5 middles over 4,096 tokens skipped), edit 1,000. Table: `uv run python -m tercel.eval.e01_report other`.
 
 | Model | Real-FIM add ppl (mean) | Real-FIM edit ppl (mean) | Own-repo EM strict, editor / argmax | EM normalized, editor | Suppression, editor | Unwanted (abstain), editor / argmax |
 | --- | --- | --- | --- | --- | --- | --- |
-| 0.5B bf16 | – | – | – | – | – | – |
-| 0.5B Q8\_0 | – | – | – | – | – | – |
+| 0.5B bf16 | 1.350 [1.327, 1.378] (median 1.247, pooled 1.216) | 1.274 [1.257, 1.294] (median 1.211, pooled 1.216) | 27.50 [24.5, 30.7] / 27.62 [24.6, 30.8] | 27.62 [24.6, 30.8] | 3.38 [2.3, 4.9] (argmax 0.75) | 28.00 [25.0, 31.2] (own 30.0, public 26.0) / 45.62 [42.2, 49.1] (own 55.5, public 35.8) |
+| 0.5B Q8\_0 | 1.351 [1.327, 1.379] (median 1.248, pooled 1.216) | 1.275 [1.258, 1.295] (median 1.211, pooled 1.216) | 27.12 [24.2, 30.3] / 27.12 [24.2, 30.3] | 27.12 [24.2, 30.3] | 4.25 [3.1, 5.9] (argmax 0.88) | 28.75 [25.7, 32.0] (own 32.2, public 25.2) / 46.12 [42.7, 49.6] (own 55.8, public 36.5) |
 | 0.5B Q4\_K\_M | 1.358 [1.333, 1.386] (median 1.256, pooled 1.221; 995 scored, 5 middles > 4,096 tokens skipped) | 1.280 [1.262, 1.299] (median 1.220, pooled 1.220; 1,000) | 24.00 [21.2, 27.1] / 24.25 [21.4, 27.3] | 24.00 [21.2, 27.1] | 5.62 [4.2, 7.4] (argmax 1.12) | 29.62 [26.6, 32.9] (own 32.2, public 27.0) / 48.00 [44.6, 51.5] (own 58.2, public 37.8) |
-| 1.5B Q4\_K\_M | – | – | – | – | – | – |
+| 1.5B Q4\_K\_M | 1.297 [1.278, 1.320] (median 1.210, pooled 1.186) | 1.235 [1.219, 1.254] (median 1.175, pooled 1.184) | 36.38 [33.1, 39.8] / 36.50 [33.2, 39.9] | 36.38 [33.1, 39.8] | 4.25 [3.1, 5.9] (argmax 0.25) | 17.75 [15.3, 20.6] (own 20.2, public 15.2) / 42.00 [38.6, 45.5] (own 48.5, public 35.5) |
+
+By position type (editor mode, unwanted %): `eol` 40.0 / 41.2 / 40.2 / 24.7 and `close` 7.7 / 7.7 / 11.7 / 6.0 for bf16 / Q8\_0 / Q4\_K\_M / 1.5B.
+
+**`realfim hf-check`** (HF transformers vs the server's forced-decode log-probs, 50 items, bf16): queued since 08:44 UTC on 2026-12-23 behind another agent's GPU job (`bench_throughput.py configs/bench_e16_…`), which took the GPU lock first. It runs automatically when the lock frees; result in `runs/e01-20261222/hf-check.log` and `runs/realfim/qwen2.5-coder-0.5b-bf16-baseline/hf_check.jsonl`. Not yet measured.
 
 ### Deviations from protocol
 
 - **Sets:** own-repo `ownrepo-v2.jsonl` and abstain `abstain-v2.jsonl` (8-chunk ring, D021) instead of the v1 files named above (16 chunks); same items and cursors, only the extra context differs.
 - **Server:** `-np 1` (the D015 measurement under SAFIM → Slots), `-c 16384` and `--cache-ram 0` (after the OOM stop; see SAFIM → Deviations) instead of `-np 8 -c 65536`. 16,384 tokens hold every prompt: the largest measured is 10,809 (abstain ring 16), and /infill keeps up to 15,104 tokens of extra context. The 0.5B Q4_K_M Real-FIM baseline run was made with `-c 65536` and the default cache before the change; a re-run of its 200-item fast subset with the new flags gave bit-identical log-probs (200/200), and own-repo ring 16 gave identical outputs for 800/800 items in both modes.
 - **First launch bug:** the ring-8 own-repo and abstain runs failed once (they looked for a nonexistent `-ring0` file because `--ring-chunks` defaulted to 0); fixed and re-run in the restarted queue.
+
+### Takeaways
+
+Pre-registered hypotheses (Protocol above):
+- **bf16 ≥ Q8\_0 ≥ Q4\_K\_M:** held. Real-FIM perplexity orders 1.350 / 1.351 / 1.358 (add; bf16 and Q8\_0 tie) and own-repo EM 27.50 / 27.12 / 24.00. Q4\_K\_M loses about 3.5 points of own-repo EM against bf16, more than on SAFIM.
+- **1.5B Q4\_K\_M clearly best:** held. Lowest perplexity (1.297 add, 1.235 edit) and own-repo EM 36.38, 9–12 points above the 0.5B models.
+- **`editor` unwanted rate far below `argmax`:** held. 28–30% vs 46–48% for the 0.5B models, 17.8% vs 42.0% for 1.5B. Most of it is at `eol` positions (25–41%); at `close` positions it is 6–12%.
+- The editor's abstention costs little: suppression on own-repo items is 3.4–5.6% (argmax 0.3–1.1%), and editor and argmax EM differ by at most 0.25 points.
+- The student's two success criteria are set: own-repo EM (editor, strict) ≥ **24.00** and unwanted rate (editor) ≤ **29.62%**, both from 0.5B Q4\_K\_M.
