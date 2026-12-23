@@ -18,16 +18,26 @@ How long must the ternary student be distilled before two PyTorch evaluations th
 - **Model(s) and checkpoint(s):**
   - Student: `tercel.student.surgery` on `Qwen/Qwen2.5-Coder-0.5B` snapshot `8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301`, fp32 latents.
   - Teacher: the same snapshot in bf16, frozen (stand-in for `teacher-0.5b-sft`).
-  - Everything else is the same as E03's `d2048_mb8_30min`: L = CE + 1·LD + 1e3·AD (τ = 5, AD at the last layer, 1024-token window), AdamW fused, betas 0.9/0.95, weight decay 0, bf16 autocast, checkpointing on every layer, seq 2048 × micro-batch 8 (16,384 tokens/step).
-  - **lr 1e-4, constant, no schedule:** the benchmark has no scheduler, and the 30-minute run used a constant lr too.
-- **Data:** `runs/e03/tokens.npy` (24,000,000 tokens of Python from the venv's site-packages, sha256 `d37f443f67dd90cb488131e9d02666f025a0ce88e4159c05ac20f6b6f1df95cb`, checked before the run). Windows are random and contiguous, seed 0. 4 h at ~5.4k tok/s is about 78M tokens, i.e. about 3.2 passes over this stream. This is not FIM data; the student only has to become confident, not good.
+  - Everything else is the same as E03's `d2048_mb8_30min` (L = CE + 1·LD + 1e3·AD, τ = 5, AD at the last layer over a 1024-token window; AdamW fused, betas 0.9/0.95, weight decay 0; bf16 autocast; checkpointing on every layer; 16,384 tokens/step), except:
+    - **seq 4096 × micro-batch 4**, to match the shards' row length. E03 measured this shape at 13.99 GiB reserved and 5,082 tok/s.
+    - **lr 1e-4, constant, no schedule.** The benchmark has no scheduler, and the 30-minute run also used a constant lr.
+- **Data: real FIM shards** (switched from `tokens.npy` at 03:0x, before any E16 training, on Main's suggestion).
+  - The first 16 shards (b000–b015, sorted) of `data/shards/distill`: manifest sha256 `34a9c0ee6d87f8abd0bd9239328682a784a99947e2d7214278a4661e208c2e5c`, format in [data.md](../data.md#shard-format).
+  - That is 31,063 rows of 4,096 tokens, about 127M token slots. Every shard is sha256-verified on load (`Shard(verify=True)`).
+  - Whole rows are used in a seeded (0) shuffled order, without replacement. 4 h at ~5.1k tok/s is about 73M tokens, about 0.6 of the rows, so no row repeats.
+  - Labels: the next token wherever it is REAL (flag bit 2). This is the "all tokens" objective, so padding is never a target, and it is not limited to the LOSS (middle) tokens.
+  - **Limitations:**
+    - Packed examples are not separated: attention and positions run across DOC_START boundaries (2–3 examples per row).
+    - Throughput counts padding slots (1.6 % for this split).
+    - The teacher is the stock model, not a FIM-fine-tuned one.
+  - Code: `ShardBatches` in `scripts/bench_throughput.py` (config keys `shards`, `n_shards`). It was checked on CPU against the shard arrays (rows and labels exact for 4 rows), and the old token-stream path was re-checked as well.
 - **Parity prompts:** the first 20 prompts of `configs/parity_prompts.jsonl` (E04's prompt set).
 - **Config:**
-  - [`configs/bench_e16_lr1e-4.toml`](../../configs/bench_e16_lr1e-4.toml), seed 0, `duration_s` 14,400 (4 h).
+  - [`configs/bench_e16_fim_lr1e-4.toml`](../../configs/bench_e16_fim_lr1e-4.toml), seed 0, `duration_s` 14,400 (4 h).
   - `export_at_s` = 60, 900, 1,800, 3,600, 7,200 and 10,800 s of timed training, plus a final export at the end or at an early stop. The 60 s export is an early check that the new export path works, and also a point on the curve.
   - Every export is written twice from the same in-memory student, and both copies must hash identically.
-  - Command: `HF_HUB_OFFLINE=1 flock /tmp/tercel-gpu.lock systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 uv run python scripts/bench_throughput.py configs/bench_e16_lr1e-4.toml --runs-dir runs/e16`. Memory policy per D029.
-  - [`configs/bench_e16_lr3e-4.toml`](../../configs/bench_e16_lr3e-4.toml) is identical except for lr 3e-4. It runs only if the lr 1e-4 run meets the stop rule within 2 h, using the remaining 4 h budget.
+  - Command: `runs/e16/launch.sh configs/bench_e16_fim_lr1e-4.toml`. It waits for "all GPU jobs done", then runs `HF_HUB_OFFLINE=1 flock /tmp/tercel-gpu.lock systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 uv run python scripts/bench_throughput.py <config> --runs-dir runs/e16`, with nvidia-smi and load snapshots before and after. Memory policy per D029.
+  - [`configs/bench_e16_fim_lr3e-4.toml`](../../configs/bench_e16_fim_lr3e-4.toml) is identical except for lr 3e-4. It runs only if the lr 1e-4 run meets the stop rule within 2 h, using the remaining 4 h budget.
 - **Measurement (per export):**
   - Command: `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 uv run python scripts/parity_noise_floor.py --export <dir> --limit 20 --threads 8 --tag e16-<run>-t<mark> --modes per-token` (both modes for the final export). It runs on CPU, concurrently with training, one eval at a time with the newest export first (`runs/e16/evalwatch.py`). It writes `runs/parity/noise-floor-<tag>-fp32-vs-fp64-limit20/summary.json` and one line per export in `runs/e16/noise-floor.jsonl`.
   - Recorded from the `per-token` mode: top-1 agreement, mean KL, top-1 at reference margin ≥ 0.1, and mean reference entropy. The `none` mode (no activation quantization) is the exactness control; it runs only on the final export, because one mode takes ~38 min on CPU at the current host load.
@@ -38,7 +48,7 @@ How long must the ternary student be distilled before two PyTorch evaluations th
   - Stop rule: stop training (STOP file) when an export reaches both thresholds, or after 4 h of training, whichever comes first.
   - Best candidate: the earliest export that passes. If none passes, the one with the highest top-1, with KL breaking ties; it is reported as not passing.
   - The 20-prompt subset is a screening measurement. The candidate's full noise floor and E04 parity are Inference2's / Kernel's to run.
-- **Budget:** ≤ 4 h of exclusive GPU training (≈ 78M tokens), starting after E01's queue reports "all GPU jobs done". Noise-floor runs on CPU, at about 8 threads each.
+- **Budget:** ≤ 4 h of exclusive GPU training (≈ 73M token slots), starting after E01's queue reports "all GPU jobs done". Noise-floor runs on CPU, at about 8 threads each.
 
 ## Environment
 
@@ -53,7 +63,7 @@ Fill in when the run starts.
 | torch / transformers | 2.14.1+cu126 / 5.27.1 |
 | llama.cpp commit | n/a |
 | Command | see Protocol |
-| Run dir | `runs/e16/bench_e16_lr1e-4/e16_lr1e-4/` |
+| Run dir | `runs/e16/bench_e16_fim_lr1e-4/e16_fim_lr1e-4/` |
 
 ## Results
 

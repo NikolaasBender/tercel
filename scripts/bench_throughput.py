@@ -28,6 +28,8 @@ Run keys:
   export_at_s     list of timed-seconds marks; at each, export to <run dir>/student-ternary-v1-t<mark>s and append a
                   line to <run dir>/exports.jsonl (step, tokens, elapsed, sha256). Distill only. Every export is
                   written twice and must hash identically.
+  shards, n_shards  "" = the E03 token stream (default); else a shard split dir (e.g. "data/shards/distill") and how
+                  many of its shards (sorted) to train on; seq_len must equal the shards' row length (4096)
 """
 
 from __future__ import annotations
@@ -73,6 +75,8 @@ DEFAULTS = dict(
     seed=0,
     export=False,
     export_at_s=[],
+    shards="",
+    n_shards=0,
 )
 
 
@@ -119,6 +123,8 @@ def build_tokens(path: Path, target_tokens: int = 24_000_000) -> None:
 
 
 class Batches:
+    """Random contiguous windows of the E03 token stream; every next token is a target."""
+
     def __init__(self, tokens, seq_len: int, micro_batch: int, seed: int) -> None:
         import torch
 
@@ -131,7 +137,49 @@ class Batches:
         import torch
 
         idx = [self.rng.randrange(self.n) for _ in range(self.mb)]
-        return torch.stack([self.t[i * self.seq_len : (i + 1) * self.seq_len] for i in idx])
+        x = torch.stack([self.t[i * self.seq_len : (i + 1) * self.seq_len] for i in idx])
+        y = torch.full_like(x, -100)
+        y[:, :-1] = x[:, 1:]
+        return x, y
+
+
+class ShardBatches:
+    """Whole rows of packed FIM shards (docs/data.md, Shard format), in a seeded shuffled order without
+    replacement over the first `n_shards` shards of `shard_dir` (each sha256-verified on load). Labels are the
+    next token wherever it is REAL (flag bit 2), so padding is never a target. Packed examples are not separated:
+    attention and positions run across DOC_START boundaries."""
+
+    REAL = 2
+
+    def __init__(self, shard_dir: Path, n_shards: int, seq_len: int, micro_batch: int, seed: int) -> None:
+        from tercel.data.pack import Shard
+
+        stems = sorted(p.name.removesuffix(".tokens.npy") for p in shard_dir.glob("*.tokens.npy"))[:n_shards]
+        if len(stems) != n_shards:
+            raise SystemExit(f"{shard_dir}: {len(stems)} shards, need {n_shards}")
+        self.stems = [str((shard_dir / s).relative_to(ROOT)) for s in stems]
+        self.shards = [Shard(shard_dir / s, verify=True) for s in stems]
+        if self.shards[0].tokens.shape[1] != seq_len:
+            raise SystemExit(f"shard rows are {self.shards[0].tokens.shape[1]} tokens, config seq_len {seq_len}")
+        self.rows = [(i, r) for i, s in enumerate(self.shards) for r in range(s.tokens.shape[0])]
+        self.rng = random.Random(seed)
+        self.rng.shuffle(self.rows)
+        self.mb, self.pos, self.epochs = micro_batch, 0, 0
+
+    def next(self):
+        import numpy as np
+        import torch
+
+        if self.pos + self.mb > len(self.rows):
+            self.rng.shuffle(self.rows)
+            self.pos, self.epochs = 0, self.epochs + 1
+        take = self.rows[self.pos : self.pos + self.mb]
+        self.pos += self.mb
+        x = torch.from_numpy(np.stack([self.shards[i].tokens[r] for i, r in take]).astype("int64"))
+        real = torch.from_numpy(np.stack([self.shards[i].flags[r] for i, r in take]) & self.REAL) != 0
+        y = torch.full_like(x, -100)
+        y[:, :-1] = torch.where(real[:, 1:], x[:, 1:], torch.full_like(x[:, 1:], -100))
+        return x, y
 
 
 # --------------------------------------------------------------------------- nvidia-smi poller
@@ -250,7 +298,7 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
 
     sys.path.insert(0, str(ROOT / "src"))
     from tercel.student import FlipRateTracker, enable_gradient_checkpointing, surgery
-    from tercel.student.losses import BitDistillLoss, DistillConfig, shift_labels
+    from tercel.student.losses import BitDistillLoss, DistillConfig
 
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(cfg["seed"])
@@ -286,7 +334,10 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
                             betas=tuple(cfg["betas"]), fused=True)
     flips = FlipRateTracker(student) if cfg["mode"] == "distill" and cfg["flip_every"] else None
 
-    data = Batches(np.load(tokens_path), cfg["seq_len"], cfg["micro_batch"], cfg["seed"])
+    if cfg["shards"]:
+        data = ShardBatches(ROOT / cfg["shards"], cfg["n_shards"], cfg["seq_len"], cfg["micro_batch"], cfg["seed"])
+    else:
+        data = Batches(np.load(tokens_path), cfg["seq_len"], cfg["micro_batch"], cfg["seed"])
     rng = random.Random(cfg["seed"])
     tokens_per_step = cfg["seq_len"] * cfg["micro_batch"] * cfg["grad_accum"]
 
@@ -305,8 +356,8 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
             torch.cuda.synchronize()
             t0 = time.perf_counter()
             for _ in range(cfg["grad_accum"]):
-                x = data.next().to(dev, non_blocking=True)
-                y = shift_labels(x)
+                x, y = data.next()
+                x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
                 ws = rng.randrange(0, max(1, cfg["seq_len"] - cfg["ad_window"] + 1))
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     loss, stats = loss_fn(x, y, window_start=ws)
@@ -363,6 +414,9 @@ def run_one(cfg: dict, out_dir: Path, tokens_path: Path) -> dict:
                "smi_peak_process_gib": smi.peak_proc_mib / 1024,
                "smi_peak_total_gib": smi.peak_total_mib / 1024,
                "steps_total": step, "steps_timed": len(step_times), "last_loss_terms": last_stats}
+    if cfg["shards"]:
+        summary["data"] = {"shard_stems": data.stems, "rows_used": data.epochs * len(data.rows) + data.pos,
+                           "rows_available": len(data.rows), "epochs_completed": data.epochs}
     if step_times:
         tps = tokens_per_step * len(step_times) / sum(step_times)
         flop_factor = 8 if cfg["mode"] == "distill" else 6
