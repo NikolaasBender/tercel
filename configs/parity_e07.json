@@ -1,0 +1,71 @@
+{
+  "_doc": "E07 parity screen (docs/experiments/E07-distill-lr-sweep.md; D035): each arm's final export vs its deployment GGUF (TQ2_0+Q2_0, Q8_0 embedding) on the fork's CPU build, first 20 prompts (--limit 20; a screen, not a gate). Run by src/tercel/train/e07.sh: scripts/parity.py --config configs/parity_e07.json --variant e07-lr<lr>-tq2_0-q8emb-cpu --limit 20 --llama-threads 4 --ref-threads 8, with the same-export floor from scripts/parity_noise_floor.py --config configs/parity_e07.json --export <export> --limit 20 --threads 8 --modes per-token --tag e07-lr<lr>. The GGUFs are the trainer's (tercel.train.distill_gguf: two identical conversions, tensor-checked); ensure_gguf re-verifies their .sha256. The D014 thresholds below are diagnostics only (D033/D035: pass = mean KL <= 3x the same-export floor).",
+  "export": "runs/e07/lr1e-4/exports/step03052-50M",
+  "prompts": "configs/parity_prompts.jsonl",
+  "reference": {
+    "device": "cpu",
+    "threads": 8,
+    "dtype": "float32",
+    "allow_tf32": false
+  },
+  "llama": {
+    "tree": "tercel",
+    "ctx": 4096,
+    "batch": 4096,
+    "ubatch": 1024,
+    "threads": 16,
+    "cache_type": "f16",
+    "flash_attn": "auto"
+  },
+  "thresholds": {
+    "top1_agreement_min": 0.99,
+    "mean_kl_max": 0.01
+  },
+  "variants": {
+    "e07-lr1e-4-tq2_0-q8emb-cpu": {
+      "export": "runs/e07/lr1e-4/exports/step03052-50M",
+      "gguf": "runs/e07/lr1e-4/gguf/e07-lr1e-4-step03052-50M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e07-lr3e-4-tq2_0-q8emb-cpu": {
+      "export": "runs/e07/lr3e-4/exports/step03052-50M",
+      "gguf": "runs/e07/lr3e-4/gguf/e07-lr3e-4-step03052-50M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e07-lr1e-3-tq2_0-q8emb-cpu": {
+      "export": "runs/e07/lr1e-3/exports/step03052-50M",
+      "gguf": "runs/e07/lr1e-3/gguf/e07-lr1e-3-step03052-50M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e07-lr5e-5-tq2_0-q8emb-cpu": {
+      "export": "runs/e07/lr5e-5/exports/step03052-50M",
+      "gguf": "runs/e07/lr5e-5/gguf/e07-lr5e-5-step03052-50M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e07-lr3e-3-tq2_0-q8emb-cpu": {
+      "export": "runs/e07/lr3e-3/exports/step03052-50M",
+      "gguf": "runs/e07/lr3e-3/gguf/e07-lr3e-3-step03052-50M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    }
+  }
+}
