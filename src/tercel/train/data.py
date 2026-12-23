@@ -47,7 +47,8 @@ def row_arrays(tokens: np.ndarray, flags: np.ndarray) -> tuple[np.ndarray, np.nd
 
 def l2r_label_mask(flags: np.ndarray) -> np.ndarray:
     """Boolean mask over label positions (same indexing as `labels`) that belong to L2R examples, i.e. examples
-    whose DOC_START token is itself LOSS-flagged (loss_start = 0). Used to split validation loss into FIM / L2R."""
+    whose DOC_START token is itself LOSS-flagged (loss_start = 0). Meaningful only where labels != IGNORE
+    (trailing padding counts as part of the row's last example). Used to split validation loss into FIM / L2R."""
     f = np.asarray(flags)
     n = f.shape[0]
     start = (f & DOC_START) != 0

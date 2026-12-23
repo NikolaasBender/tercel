@@ -244,7 +244,9 @@ class Trainer:
         ids = b.input_ids.to(self.dev, non_blocking=True)
         pos = b.position_ids.to(self.dev, non_blocking=True)
         with torch.autocast(self.dev.type, dtype=torch.bfloat16):
-            return self.model.model(input_ids=ids, position_ids=pos, attention_mask=None).last_hidden_state
+            # use_cache=False matters: with a cache, transformers skips packed-sequence detection (no reset)
+            return self.model.model(input_ids=ids, position_ids=pos, attention_mask=None,
+                                    use_cache=False).last_hidden_state
 
     def train_step(self) -> dict:
         cfg = self.cfg
@@ -321,7 +323,7 @@ class Trainer:
         t0 = time.perf_counter()
         self.save_state()
         tokens = self.step * self.tokens_per_step
-        name = f"tok{tokens / 1e6:.0f}M"
+        name = f"step{self.step:05d}-{tokens / 1e6:.0f}M"
         exp = self.out / "exports" / name
         sha = export_hf_checked(self.model, self.base, exp)
         with (self.out / "exports.jsonl").open("a") as f:

@@ -419,3 +419,17 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Parity half:** judged by D033. The measurement on the E16 one-hour student is recorded on E04 when it lands, and doesn't block anything.
   - **Phase 2 (teacher)** starts as soon as E16 releases the GPU. The teacher LR sweep is E05; the full fine-tune is E06.
 - **Consequences:** overrides the plan's "nothing trains until Gate 0 passes" ordering (D030 asked for this sign-off). If parity under D033 later fails on a properly distilled student, the fix goes into the fork (as with Kernel's per-row path) before Phase 6. It doesn't stop training.
+
+## D035 Parity procedure for later checks: the floor comes from the same export, and only the relative bound gates
+
+- **Date:** 2026-12-23
+- **Context:** E16 (Student2) measured the PyTorch fp32-vs-fp64 floor over training (lr 1e-4, FIM shards). Mean KL grows roughly in proportion to training tokens: 0.00047 at 0.4M tokens, 0.0015 at 21M, 0.0030 at 42M. Extrapolated, the floor reaches about 0.01 near 140M tokens, far short of the planned 0.5–1B-token distillation. Top-1 plateaus at about 0.97 and then slowly declines.
+- **Decision:** parity checks on later students (E12, Phase 6) use:
+  1. a floor measured on the **same export**, over the same prompts and positions;
+  2. as the only gating condition, mean KL(llama.cpp vs reference) **≤ 3×** that floor. The D033 absolute "< 0.01" is still reported, but it no longer gates: a well-trained student's own floor would exceed it;
+  3. at least **50 prompts** for a gating run (20 is a screen);
+  4. the activation-quantizer-off comparison as an exactness sanity check, which must stay at the fp rounding level.
+- **Also from E16:**
+  - **Distillation learning rate:** lr ≥ 1e-4. At 1e-5 the student barely leaves its surgery state; at 1e-4, 27 steps take its floor from top-1 0.44 to 0.97.
+  - **E03 slowdown explained:** the post-fix throughput drop came from host load, not the DIMM layout. On a nearly idle host the same 4096 × 4 step ran at 5,889 tok/s, against 5,082 at load 31.
+- **Consequences:** amends D033's gating rule for future checks. The Gate 0 verdict stands: the 20-prompt screen passed at 1.78×, and a 50-prompt confirmation is running (`runs/parity/gate0-e16-t3600-limit50.out`). C14 is refined: the untrained student is chaotic, a few dozen steps cure that, and what's left is a small floor that grows with training.
