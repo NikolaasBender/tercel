@@ -14,3 +14,4 @@ Format: `YYYY-MM-DD · EXX · commit · machine · result in one line · link`
 - 2026-12-23 · E02 run 3 (reference, 8 chunks) · src synced 2026-12-23 · laptop, ollama stopped · median time to suggestion: 0.5B Q4\_K\_M **2,050 ms**, Q8\_0 2,086, bf16 2,232, 1.5B 3,377 · [E02](experiments/E02-latency.md)
 - 2026-12-23 · E15 (0.5B Q4\_K\_M) · laptop + workstation · ring 4 / 8 / 16: median 1,667 / 2,050 / 2,570 ms; own-repo EM 24.38 / 24.00 / 26.00 · [E15](experiments/E15-ring-chunks.md)
 - 2026-12-23 · E04 Gate 0 (D033) · fork `10a613c56` · workstation CPU · E16 one-hour student, 20 prompts: deployment GGUF mean KL 0.00266 = 1.78× the PyTorch floor (0.00150) → **PASS**; F32 embedding 1.28× · [E04](experiments/E04-parity.md)
+- 2026-12-23 · E04 Gate 0 confirmation (D035, 50 prompts, 34,265 positions) · fork `10a613c56` · workstation CPU · deployment GGUF KL 0.00268 = **1.78×** floor (0.00151); F32 embedding 1.27× → PASS confirmed · [E04](experiments/E04-parity.md)

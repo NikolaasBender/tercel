@@ -235,6 +235,16 @@ Student: E16 export `student-ternary-v1-t3600s` (lr 1e-4 on the FIM distill shar
 
 **Verdict: PASS.** For the deployment GGUF, mean KL is 0.00266 (< 0.01) and 1.78× the floor (≤ 3×). `parity.py`'s own `pass` field still applies the superseded D014 top-1 rule and says false; under D033 that number is a diagnostic. The Q8\_0 embedding accounts for most of the gap above the floor (1.78× against 1.28× with F32).
 
+**50-prompt confirmation** (D035; same export, floor re-measured on the same 50 prompts and 34,265 positions; finished 2026-12-23 06:33 EST; `runs/parity/gate0-e16-t3600-limit50.out`, `runs/parity/noise-floor-e16-t3600-limit50-fp32-vs-fp64-limit50/`):
+
+| Comparison | mean KL | ratio to floor | top-1 |
+| --- | --- | --- | --- |
+| PyTorch fp32 vs fp64 (floor) | 0.00151 | 1.00 | 0.971 |
+| llama.cpp, Q8\_0 embedding (deployment) | **0.00268** | **1.78** | 0.962 |
+| llama.cpp, F32 embedding | 0.00192 | 1.27 | 0.967 |
+
+The 50-prompt numbers match the 20-prompt screen to within 0.01 in the ratio. **Gate 0: PASS** under D033 and D035.
+
 ## Deviations from protocol
 
 - The protocol was written after the debugging runs above (same day, before any counted run).
