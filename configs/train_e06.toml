@@ -1,0 +1,27 @@
+# E06 teacher full fine-tune (docs/experiments/E06-teacher-finetune.md). Same as configs/train_e05_lr5e-6.toml (E05 winner)
+# except total_tokens = 500M, name and out_dir.
+# driver: src/tercel/train/e06.sh (100M-token segments with --until-tokens)
+[run]
+name = "e06"
+out_dir = "runs/teacher/e06"
+model = "Qwen/Qwen2.5-Coder-0.5B"
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "data/shards/teacher"
+val_split = "data/shards/val"
+seed = 0
+lr = 5e-6
+min_lr_ratio = 0.1
+warmup_steps = 100
+total_tokens = 500_000_000
+micro_batch = 1
+grad_accum = 8
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+ckpt_every_tokens = 50_000_000
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "flex_attention"
+chunk = 1024
