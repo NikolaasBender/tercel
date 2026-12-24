@@ -1,0 +1,41 @@
+# E08 AD-layer arm (D041/D044): AD at layer 19 (0-indexed); otherwise identical to train_e07_lr1e-4.toml
+# (E07's 1e-4 arm is the layer-23 reference; diag-no-ad is the no-AD control).
+# uv run python -m tercel.train.distill configs/train_e07_lr1e-4.toml   (driver: src/tercel/train/e07.sh; the trainer
+# takes the GPU lock itself)
+[run]
+name = "e08-ad19"
+out_dir = "runs/e08/ad19"
+teacher = "checkpoints/teacher-0.5b-sft"
+student_init = ""
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "data/shards/distill"
+val_split = "data/shards/val"
+seed = 0
+lr = 1e-4
+min_lr_ratio = 0.1
+warmup_steps = 100
+total_tokens = 50_000_000
+micro_batch = 1
+grad_accum = 4
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+lam = 1.0
+gamma = 1000.0
+tau = 5.0
+ad_layer = 19
+ad_window = 1024
+chunk = 1024
+grad_ckpt = true
+ckpt_every_n_layers = 1
+flip_every = 100
+ckpt_every_tokens = 25_000_000
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "flex_attention"
+device = "cuda"
+verify_shards = true
+gguf = true
+gguf_args = ["--outtype", "tq2_0"]

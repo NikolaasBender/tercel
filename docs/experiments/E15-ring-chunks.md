@@ -1,6 +1,6 @@
 # E15: llama.vscode ring size (4 / 8 / 16 chunks): latency against quality
 
-- **Status:** done for 0.5B Q4\_K\_M, latency and quality. The student arms come in Phase 6.
+- **Status:** done for 0.5B Q4\_K\_M at rings 4 / 8 / 16 (latency and quality) and at rings 2 / 32 (quality, CPU backend; D032). Laptop latency at 2 and 32 is pending: those runs were on the laptop when it went offline on 2026-12-23. The student arms come in Phase 6.
 - **Phase:** 0 (latency), then 6 (student)
 - **Paper:** [C15](../../paper/claims.md#c15), [D021](../decisions.md#d021-tercel-editor-preset-8-ring-chunks-4096-token-training-sequences)
 
@@ -58,6 +58,16 @@ Paired differences against ring 8 (same items; points with a paired-SE 95% inter
 | 16 − 8 | +2.00 [+0.31, +3.69], 48 discordant | −2.25 [−5.14, +0.64], 35 discordant |
 
 The public abstain items carry no ring, so the "abstain all" differences come only from the own half.
+
+**Rings 2 and 32 (D032), CPU backend** (upstream `build-cpu`, 1 slot, `--cache-ram 0`, 8 threads, editor mode; ring 32 at `-c 24576`, since its extra context reaches 18,077 tokens). Run by Evals2 (`runs/e15b-20261223/run.sh`), with a same-backend ring-8 reference; analysis by the parent. CPU and GPU ring 8 agree on 605/800 own-repo outputs (EM 24.25 vs 24.00), so each ring is compared only with ring 8 on the same backend.
+
+| Ring | median prompt tokens | own-repo EM | Δ EM vs 8 [95% CI] | suppression | unwanted, abstain own | Δ unwanted own vs 8 [CI] |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 626 | 24.62 | +0.38 [−1.48, +2.23] | 6.00 | 28.50 | −2.50 [−5.75, +0.75] |
+| 8 (CPU) | 2,918 | 24.25 | – | 5.38 | 31.00 | – |
+| 32 | 12,006 | 25.38 | +1.12 [−0.82, +3.07] | 5.12 | 30.00 | −1.00 [−3.69, +1.69] |
+
+No ring from 2 to 32 differs measurably from 8 on CPU. Ring 16's +2.00 (GPU) is the only interval that excludes 0. Training covers rings 0–8 only (D021), so the student's numbers at 16 and 32 will be extrapolation.
 
 ### Latency (laptop, 2026-12-23)
 

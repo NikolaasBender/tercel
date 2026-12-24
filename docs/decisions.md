@@ -602,3 +602,20 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Cost:** rebuilding `data/shards/distill` (Data tooling; deterministic, roughly hours of CPU) and a re-check of `verify_infill`.
   - **Expected effect:** keep the DONE-state silence and recover the about 37-point useful gap at finished line ends.
   - **Without it:** the student inherits the teacher's wait-for-Enter behaviour.
+
+## D044 E10 = 1B tokens with WSD and cooldown branches; rebalance the abstain data first, teacher included
+
+- **Date:** 2026-12-24, about 16:15 EST
+- **Decision (Nick):**
+  - **E10:** 1B tokens (all distill shards) at lr 1e-4 with a **WSD schedule** (warmup, then stable, then decay). Cooldown branches at **250M and 500M**, each decaying over the next 20% of its tokens, show the scaling curve early. Stop if the curve is hopeless. About 2.2 days of GPU.
+  - **Rebalance first (D043):** rebuild the FIM data before E10.
+- **Parent's addition:** the teacher must be rebuilt as well, otherwise LD on the new end-of-line rows pulls the student back towards the current teacher's silence there. So the rebuild covers the **teacher shards and the distill shards** (v2, deterministic, new manifest). Then **teacher-v2** is trained with the E05 recipe (5e-6, 50M tokens, cosine; about 1 h).
+  - **teacher-v2 checks:**
+    - fast SAFIM and own-repo, paired vs teacher-v1;
+    - the E18 core set: C, a5/a5\_enter, the cursor-only Hard split, and the session CLOSED-EOL/DONE groups.
+  - **Kept** if SAFIM is not worse than v1 by the D039 rule **and** CLOSED-EOL useful improves with DONE silence kept. Otherwise E10 distills from teacher-v1 on the v2 shards, and that is recorded.
+- **While the data rebuild runs:** the GPU would otherwise sit idle, so the D041 E08 layer arms (AD at layers 21, 19 and 14; 50M tokens each, lr 1e-4, v1 data and teacher-v1) run then, ranked by FIM val CE. Their relative ranking carries over to E10's AD layer. If an arm beats layer 23 by ≥ 0.1 FIM val CE, E10 uses that layer.
+- **Consequences:**
+  - E10 starts after the rebuild, teacher-v2 and E08 (each GPU job takes the lock in turn).
+  - The trainer gains a WSD schedule and branch support.
+  - Gate 1 is judged on E10's branches and its 1B end point.
