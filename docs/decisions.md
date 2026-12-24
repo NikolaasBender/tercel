@@ -580,6 +580,12 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - About 4.5 h of GPU.
   - The E10 token budget and whether to warm up first (Phase 5 ahead of E10) go to Nick with these numbers.
   - The CPU evals of the diagnostic arms are skipped (fast SAFIM is at the floor); val CE is the metric.
+- **Outcome** (15:48 EST): FIM val CE at 50M:
+  - **full distillation** (E07, 1e-4): **4.544**;
+  - **no-AD:** 5.130 (+0.59 worse);
+  - **ce-only:** 5.217 (+0.67 worse; it ran about 20% faster, at 8.1k vs 6.6k tok/s).
+
+  Neither beats the distillation arm, so by the pre-registered reading **the token budget is the bottleneck**, not the KD recipe or AD. Both KD terms help at this scale. A code-only CE warm-up (Phase 5's objective) recovers more slowly than distillation, token for token.
 
 ## D043 E18 verdict: abstention is real with a scoped cost; C20 kept with scope; data rebalance proposed
 

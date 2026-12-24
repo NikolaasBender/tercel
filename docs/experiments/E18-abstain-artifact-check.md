@@ -204,7 +204,32 @@ Interim, 2026-12-24 03:12 EST. CPU runs, `runs/e18/runs/{stock,teacher}/<set>/it
 
 **C20 on the Hard partition:** 0.0% unwanted for the teacher vs 16.8% for stock (abstain-v2, 411 items the cursor-only classifier calls non-abstain). The drop holds where the cursor shape gives no help. Its size is smaller than on Easy items (stock 39.9%), because stock is already quieter on items that don't look like abstain sites.
 
-Pending: b2, b3, a5_boundary (Amendment A2), the stop-rule sweep (A1, `figures/E18-stoprule-sweep.png`), t2, a4.
+**Final Step 2 tables** (2026-12-24 15:05 EST, `runs/e18/results.{json,md}`):
+
+| Meaning-preserving edit | Teacher: edited / C (unwanted) | Δ [CI] | Stock: edited / C | Δ [CI] |
+| --- | --- | --- | --- | --- |
+| b1 space before cursor (300) | 10.3 / 0.3 | +10.0 [+6.7, +13.7] | 32.7 / 28.7 | +4.0 [−0.3, +8.7] |
+| b2 ring removed (150 own) | 0.0 / 0.0 | 0.0 | 24.0 / 30.0 | −6.0 [−11.3, −1.3] |
+| b3 blank line after cursor line (300) | 0.3 / 0.3 | 0.0 | 36.3 / 28.7 | +7.7 [+4.3, +11.0] |
+
+| Real completion sites | n | Suppression teacher / stock | Δ [CI] | EM strict | Useful |
+| --- | --- | --- | --- | --- | --- |
+| t2 line tail cut after a node end | 242 | 10.3 / 2.5 | +7.8 [+4.5, +11.2] | 37.6 / 21.9 | 63.2 / 61.2 |
+| a4 Real-FIM insertion after a finished line | 200 | 98.5 / 31.5 | +67.0 [+60.5, +73.5] | 0.5 / 3.0 | 1.0 / 45.5 |
+| a5 same, cursor is an abstain-v2 `eol` position (A2) | 200 | 99.0 / 32.0 | +67.0 [+60.5, +73.5] | 0.5 / 2.5 | 1.0 / 52.5 |
+| a5_enter: the a5 sites after Enter (A2) | 200 | 4.0 / 5.5 | −1.5 [−5.5, +2.5] | 4.5 / 3.0 | 67.0 / 49.0 |
+
+- **a5 → a5_enter, paired by site.** Teacher silence 99.0 → 4.0 (−95.0 [−98.0, −92.0]), EM +4.0 [+1.5, +7.0]. Stock silence 32.0 → 5.5.
+- **Hard partition:** b2 0.0 / 20.8 and b3 0.0 / 24.2 unwanted; a5 98.8 / 29.2 suppression (168 items).
+
+**Stop-rule sweep (A1)** (`figures/E18-stoprule-sweep.png`). Unwanted on sweep_C (300); suppression and EM on sweep_own (300). The simulated k = 3 rule fires on 0 of 11,228 stock text steps and 0 of 4,160 teacher text steps.
+
+| k | Stock: unwanted / suppression / EM | Teacher: unwanted / suppression / EM |
+| --- | --- | --- |
+| 3 | 28.7 / 4.3 / 33.0 | 0.33 / 6.0 / 32.7 |
+| 10 | 21.3 / 6.0 / 31.7 | 0.0 / 7.7 / 30.3 |
+| 32 | 14.3 / 8.0 / 31.0 | 0.0 / 9.7 / 28.7 |
+| 256–1024 | 12.7 / 9.0 / 30.0 | 0.0 / 10.7 / 27.0 |
 
 ### Step 3: real editing requests
 
