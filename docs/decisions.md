@@ -580,3 +580,19 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - About 4.5 h of GPU.
   - The E10 token budget and whether to warm up first (Phase 5 ahead of E10) go to Nick with these numbers.
   - The CPU evals of the diagnostic arms are skipped (fast SAFIM is at the floor); val CE is the metric.
+
+## D043 E18 verdict: abstention is real with a scoped cost; C20 kept with scope; data rebalance proposed
+
+- **Date:** 2026-12-24, 15:05 EST ([E18](experiments/E18-abstain-artifact-check.md))
+- **Verdict (pre-registered rule): mixed, not an artifact.**
+  - **Real signal:** it holds on the cursor-only Hard split (0.0 vs 16.8% unwanted). Stock can't reach it with any stop-rule factor (floor 12.7%). On 1,200 replayed editing states it gives +3.1 [+1.1, +5.2] more useful suggestions.
+  - **Surface component:** a trailing space gives +10.0 unwanted; t1 suppression is +6.9.
+  - **Cost:** concentrated at just-finished line ends (useful 4.2 vs 41.7% on CLOSED-EOL) and gone after Enter (67.0 vs 49.0%).
+  - **Cause:** training never pairs a line-end cursor with a newline-initial answer.
+- **Decision:**
+  - C20 is kept, scoped ("silent where the code is complete; waits for Enter at finished line ends").
+  - **Eval rule from now on:** report abstain-v2 together with the cursor-only Hard split, contrast pairs, and the Real-FIM boundary set (a5/a5\_enter) as the suppression side.
+- **Proposed, for Nick (product tradeoff):** rebalance the FIM data before the long distillation (E10). Add non-abstain rows at abstain-shaped cursors (a line-end cursor with the real newline-initial next statement, and a block header with its body removed) to about 50/50 at those positions, plus trailing-whitespace variants.
+  - **Cost:** rebuilding `data/shards/distill` (Data tooling; deterministic, roughly hours of CPU) and a re-check of `verify_infill`.
+  - **Expected effect:** keep the DONE-state silence and recover the about 37-point useful gap at finished line ends.
+  - **Without it:** the student inherits the teacher's wait-for-Enter behaviour.

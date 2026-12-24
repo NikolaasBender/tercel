@@ -1,6 +1,6 @@
 # E18: is the teacher's abstention real, or a construction artifact?
 
-- **Status:** running. Interim results for C, t1 and b1 (2026-12-24 03:12 EST). b3, b2, a5_boundary, sweep_C, sweep_own, t2, a4, capture and the 1,200 session states are still in the CPU queue (`scripts/e18_run_all.sh`, resumable). Protocol fixed 2026-12-24 00:11 EST, Amendment 1 at 01:20 EST.
+- **Status:** **done, verdict MIXED** (2026-12-24 15:01 EST; parent ran `tercel.eval.e18 analyse` after the queue ended at 14:59; tables in `runs/e18/results.md`). Protocol fixed 2026-12-24 00:11 EST; amendments 1 (01:20) and 2 (05:25) were dated before their outputs were seen.
 - **Phase:** 2 (teacher), feeds Phase 4 data
 - **Paper:** [C20](../../paper/claims.md#c20), [D040](../decisions.md#d040-teacher--e05s-50m-token-5e-6-run-d039-verdict-e07-pairs-against-it)
 
@@ -208,7 +208,19 @@ Pending: b2, b3, a5_boundary (Amendment A2), the stop-rule sweep (A1, `figures/E
 
 ### Step 3: real editing requests
 
-Pending: 1,200 session states and the 8 captured requests are queued last.
+**Sessions** (1,200 stratified states from the 9 E02 sessions, rebuilt exactly; session-bootstrap CIs; `runs/e18/results.md`):
+
+| Group | n | silence teacher / stock | useful teacher / stock | Δ useful [CI] |
+| --- | --- | --- | --- | --- |
+| DONE (nothing left to type) | 27 | **100.0 / 55.6** | – | – |
+| MID-IDENT (word being typed) | 400 | 1.0 / 0.8 | 79.8 / 73.0 | **+6.8 [+4.2, +8.7]** |
+| COMMENT | 300 | 21.7 / 9.3 | 41.3 / 37.7 | +3.7 [−1.5, +9.7] |
+| CLOSED-EOL (just-finished line) | 24 | 95.8 / 29.2 | 4.2 / 41.7 | **−37.5 [−54.2, −20.0]** |
+| LINE-END | 49 | 65.3 / 26.5 | 2.0 / 18.4 | −16.3 [−32.7, −2.1] |
+| MATCH-ANY (a stock or teacher answer matches the next keystrokes) | 744 | 4.6 / 0.8 | 90.7 / 85.8 | +5.0 [+1.8, +8.2] |
+| **ALL** | 1,200 | 15.2 / 6.7 | **56.2 / 53.2** | **+3.1 [+1.1, +5.2]** |
+
+**Real capture:** 8 distinct main requests. The teacher is silent on 50.0%, stock on 25.0%. That is too few to read.
 
 **Bonus (Amendment 2): where requests fire** (`runs/e18/trigger_ratio.txt`).
 
@@ -229,9 +241,24 @@ Pending: 1,200 session states and the 8 captured requests are queued last.
 
 ## Takeaways
 
-Interim, 2026-12-24 03:12 EST; the verdict waits for the full queue.
+Final, 2026-12-24 15:05 EST (parent; AbstainCheck's interim reading is kept below and in its worklog).
 
-- **Leaning: mostly real, with a surface component.**
+- **Verdict by the pre-registered rule: MIXED.**
+  - **Not artifact:** t1's suppression gap is +6.9 [+2.3, +12.6], under 15. The largest b-probe shift, b1, is +10.0, under half of C's 28.3-point gap.
+  - **Not "real"** either, because two conditions fail:
+    - t1's gap is ≥ 5 points (+6.9);
+    - b1 moves the teacher's unwanted rate by ≥ 5 points (+10.0).
+  - **The other two conditions pass:**
+    - DONE silence is 100% vs 55.6%;
+    - MATCH-ANY silence is only 3.8 points above stock.
+- **What the teacher learnt:** a real "the code here is complete" signal. It survives the cursor-only Hard split: 0.0% vs 16.8% unwanted on abstain-v2 items the shape model gets wrong. It also has a surface component: trailing whitespace, and a missing "start the next line" answer at line ends.
+- **Net effect on realistic editing states is positive:**
+  - across 1,200 session states, useful suggestions are +3.1 [+1.1, +5.2] points at the cost of +8.6 points more silence;
+  - while a word is being typed, +6.8 useful;
+  - silent on 100% of finished-code states.
+- **The cost:** it is concentrated at just-finished line ends, where stock is useful on 41.7% (CLOSED-EOL) and the teacher on 4.2%. One Enter later the teacher recovers fully (a5\_enter: 67.0% vs 49.0% useful).
+- **Stop-rule sweep (amendment 1):** stock's unwanted rate bottoms out at 12.7% (k ≥ 256, 9.0% suppression). The fine-tune's 0.33% at 6.0% suppression isn't reachable by tuning the stop rule.
+- **Interim reading (AbstainCheck, 03:12 EST): mostly real, with a surface component.**
   - In training, the cursor shape is a strong cue (CV AUC 0.977) and it carries over to abstain-v2 (AUC 0.939), but at abstain-shaped positions it gives only even odds (44% abstain).
   - The teacher stays silent on abstain items the shape model misses (0.0% vs 16.8% unwanted on Hard).
   - It starts suggesting on 92% of items once the identifier before the cursor is unfinished (t1).
@@ -239,8 +266,8 @@ Interim, 2026-12-24 03:12 EST; the verdict waits for the full queue.
     - one trailing space recovers +10 points of unwanted (b1);
     - t1 suppression is still +6.9 above stock;
     - in SAFIM the teacher goes silent after a Python block header `:` with the body missing (17/202 vs 2/202).
-- **Construction gap behind the surface part:** training never pairs "cursor at the end of a finished line" with a newline-initial answer (15 of 769 real completions at line-end SITE positions; 1 of 94 after a line-final `:`). At a line end the teacher learnt "stop, or continue this line", never "start the next line". t2, a4 and a5 will size the cost.
-- **Proposed decisions (to confirm after the full run):**
+- **Construction gap behind the surface part:** training never pairs "cursor at the end of a finished line" with a newline-initial answer (15 of 769 real completions at line-end SITE positions; 1 of 94 after a line-final `:`). At a line end the teacher learnt "stop, or continue this line", never "start the next line". a4, a5 and the CLOSED-EOL sessions size the cost (above).
+- **Proposed decisions (confirmed by the full run):**
   1. **Phase 4 data: balance, don't delete.** Add non-abstain FIM rows whose cursor meets the abstain rule. These are a line-end cursor whose middle is the real next statement (newline-initial; Real-FIM-style insertions), plus a block-header cursor whose body is removed. Their share should leave about 50% abstain at SITE positions of both kinds. Also add trailing-whitespace variants on both sides, so a space carries no label.
   2. **Eval:** keep abstain-v2. Report its unwanted rate together with the cursor-only Hard split, t1-style contrast pairs (C20 = silent on the original *and* completing the contrast), and a Real-FIM boundary set (a5) as the suppression side, instead of own-repo-v2 suppression alone. Only 14% of own-repo-v2 items are abstain-shaped, so its 4.5% suppression says little about the boundary.
   3. **C20 wording:** "silent where the code is complete" holds on contrast pairs. Scope it to llama.vscode-triggered positions, and state the end-of-line cost once a4 and a5 are in.
