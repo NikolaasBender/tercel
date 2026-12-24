@@ -91,6 +91,15 @@ Fixed before any output of the sets below exists, and before the stock C outputs
   - Unwanted (C20's number) and suppression are reported separately on Hard and Easy, for stock and the teacher.
 - **Run order** changed so the decisive sets come first: C, t1, b1, b3, b2, a5_boundary, sweep_C, sweep_own, t2, a4, capture, sessions.
 
+### Amendment 2 (2026-12-24 05:25 EST, from Main, before stock's a5 output was looked at)
+
+- **a5_enter:** the same 200 a5 sites, with the cursor where it lands after the developer presses Enter. Enter inserts a new line with VS Code-style auto-indent: the cursor line's indentation, plus one indentation unit if the line ends with `:` or `{` (or `(`, `[`).
+  - The unit is a tab if the file indents with tabs; otherwise it is the smallest positive indentation step between consecutive non-blank lines of the file (default 4).
+  - The target is the inserted code without its leading newline and without the real indentation of its first line. When the auto-indent differs from that real indentation, the item is flagged `indent_mismatch` and kept for silence; it is scored for EM all the same.
+- **Report:** a5 vs a5_enter, teacher and stock: silence and EM, paired by site. Reading: if the teacher is silent at the end of the line but suggests (and matches) after Enter, the end-of-line silence costs little in the editor; if it is also silent after Enter, the cost is real.
+- **Bonus:** how often editor requests fire at the end of a finished line vs on a fresh line. The source is the real capture (8 distinct main requests), plus the E02 replay states (scripted retyping, so a weak proxy). This weights the cost.
+- Run right after a5, before the sweep.
+
 ## Environment
 
 | Field | Value |
@@ -200,6 +209,12 @@ Pending: b2, b3, a5_boundary (Amendment A2), the stop-rule sweep (A1, `figures/E
 ### Step 3: real editing requests
 
 Pending: 1,200 session states and the 8 captured requests are queued last.
+
+**Bonus (Amendment 2): where requests fire** (`runs/e18/trigger_ratio.txt`).
+
+- **Real capture** (14 main requests, 7 distinct states): 12 have a non-space character before the cursor at the end of the line, 1 is on a fresh line with an empty prompt, and 1 has a space or operator before the cursor at the end of the line. Of the 12, 10 are a word being typed at the end of the line (a few states, several resent). The other two may be finished lines. The sample is too small to give a ratio.
+- **E02 replay** (3,436 scripted retyping states): 85 states sit on a fresh line right after Enter, against 73 states where a line has just been finished (LINE-END + CLOSED-EOL). That is structural, about one of each per retyped line, so it doesn't say how often users actually pause at the end of a finished line.
+- The cost of end-of-line silence therefore rests on a5 vs a5_enter, not on this ratio.
 
 ## Deviations from protocol
 

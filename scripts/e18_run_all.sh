@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 STOCK=data/gguf/qwen2.5-coder-0.5b-bf16.gguf
 TEACHER=checkpoints/teacher-0.5b-sft/teacher-0.5b-sft-bf16.gguf
 SETS=("$@")
-[[ ${#SETS[@]} -gt 0 ]] || SETS=(C t1_trunc_ident b1_ws b3_blank b2_noring a5_boundary sweep_C sweep_own t2_trunc_tail a4_insert_eol capture sessions)
+[[ ${#SETS[@]} -gt 0 ]] || SETS=(C t1_trunc_ident b1_ws b3_blank b2_noring a5_boundary a5_enter sweep_C sweep_own t2_trunc_tail a4_insert_eol capture sessions)
 for s in "${SETS[@]}"; do
     for m in teacher stock; do
         model=$STOCK; [[ $m == teacher ]] && model=$TEACHER

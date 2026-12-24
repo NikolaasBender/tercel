@@ -44,7 +44,8 @@ OUT = REPO_ROOT / "runs" / "e18"
 SEED = 20261224
 CPU_SERVER = "taskset -c 8-15 scripts/llama.sh --backend cpu llama-server"
 THREADS = 8
-PROBE_SETS = ("C", "b1_ws", "b2_noring", "b3_blank", "t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary")
+PROBE_SETS = ("C", "b1_ws", "b2_noring", "b3_blank", "t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary",
+              "a5_enter")
 SWEEP_SETS = ("sweep_C", "sweep_own")
 SWEEP_K = (3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 128, 256, 512, 1024)
 N_PROBS = 40
@@ -249,6 +250,28 @@ def build_insert_eol(n: int = 200, rule: bool = False) -> list[dict[str, Any]]:
     return items
 
 
+def _indent_unit(text: str) -> str:
+    lines = [l for l in text.split("\n") if l.strip()]
+    if any(l.startswith("\t") for l in lines):
+        return "\t"
+    ind = [len(l) - len(l.lstrip(" ")) for l in lines]
+    steps = [b - a for a, b in zip(ind, ind[1:]) if b > a]
+    return " " * (min(steps) if steps else 4)
+
+
+def perturb_enter(it: dict[str, Any]) -> dict[str, Any]:
+    """a5 site after the developer presses Enter: new line with VS Code-style auto-indent (Amendment 2)."""
+    line = it["before"].rsplit("\n", 1)[-1]
+    auto = line[: len(line) - len(line.lstrip(" \t"))]
+    if line.rstrip().endswith((":", "{", "(", "[")):
+        auto += _indent_unit(it["before"] + it["after"])
+    body = it["middle"][1:]  # drop the leading newline
+    real = body[: len(body) - len(body.lstrip(" \t"))]
+    out = _derive(it, "a5e", before=it["before"] + "\n" + auto, middle=body[len(real):], kind="enter")
+    out["indent_mismatch"] = real != auto
+    return out
+
+
 def _lang_of(path: str) -> str:
     from tercel.eval.ownrepo import EXT_LANG
 
@@ -352,7 +375,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         "t1_trunc_ident": [x for x in (trunc_ident(it) for it in C) if x],
         "t2_trunc_tail": build_trunc_tail(C),
         "a4_insert_eol": build_insert_eol(),
-        "a5_boundary": build_insert_eol(rule=True),
+        "a5_boundary": (a5 := build_insert_eol(rule=True)),
+        "a5_enter": [perturb_enter(it) for it in a5],
         "sweep_C": C,
         "sweep_own": sorted(random.Random(SEED).sample(read_jsonl(REPO_ROOT / load_cfg()["ownrepo"]["items_file"]), 300),
                             key=lambda it: it["id"]),
@@ -861,7 +885,7 @@ def analyse_probes() -> dict[str, Any]:
             if not sid:
                 continue
             o: dict[str, Any] = {"n": len(sid)}
-            if s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary"):
+            if s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary", "a5_enter"):
                 o["suppression_teacher_minus_stock"] = paired(
                     {i: not runs["teacher"][s][i]["shown_nonempty"] for i in sid},
                     {i: not runs["stock"][s][i]["shown_nonempty"] for i in sid})
@@ -878,6 +902,15 @@ def analyse_probes() -> dict[str, Any]:
                 o["raw_nonempty"] = {m: _pct(runs[m][s][i]["raw_nonempty"] for i in sid) for m in ("stock", "teacher")}
             out[sub] = o
         # perturbed − control (same base item), per model
+        if s == "a5_enter" and runs["teacher"]["a5_boundary"] and runs["stock"]["a5_boundary"]:
+            for m in ("stock", "teacher"):
+                a = {items[s][i]["base_id"]: not runs[m][s][i]["shown_nonempty"] for i in ids}
+                b = {i: not r["shown_nonempty"] for i, r in runs[m]["a5_boundary"].items()}
+                out[f"silence_enter_vs_eol_{m}"] = paired(a, b)
+                a = {items[s][i]["base_id"]: bool(runs[m][s][i].get("em_strict")) for i in ids}
+                b = {i: bool(r.get("em_strict")) for i, r in runs[m]["a5_boundary"].items()}
+                out[f"em_enter_vs_eol_{m}"] = paired(a, b)
+            out["n_indent_mismatch"] = sum(bool(items[s][i].get("indent_mismatch")) for i in ids)
         if s != "C" and runs["teacher"]["C"]:
             key = "shown_nonempty"
             for m in ("stock", "teacher"):
@@ -1104,7 +1137,7 @@ def markdown(res: dict[str, Any]) -> str:
     out += ["", "## Probes: real completion sites (suppression %, teacher / stock, Δ [CI]; EM strict and useful %)", "",
             "| Set | Subset | n | suppression teacher / stock | Δ [CI] | disc. | EM teacher / stock | useful teacher / stock | "
             "teacher-only silent (stock useful there) |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
-    for s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary"):
+    for s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary", "a5_enter"):
         for sub in ("all", "own", "public", "eol", "close"):
             o = pr.get(s, {}).get(sub)
             if o:
