@@ -512,3 +512,23 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - About 2 h more GPU eval time, after E06's evals. E07 launches once the teacher is chosen.
   - The E06 page records this deviation before its final results.
   - Either fine-tuned winner gets saved as `checkpoints/teacher-0.5b-sft` (HF + GGUF + SHA256SUMS); the other candidate stays under `runs/teacher/`.
+
+## D040 Teacher = E05's 50M-token 5e-6 run (D039 verdict); E07 pairs against it
+
+- **Date:** 2026-12-23, 23:59 EST (`runs/teacher/selection/selection.md`, written by `tercel.train.select`)
+- **Verdict:** **e05-lr5e-6** wins under D039.
+  - **SAFIM infill avg(b,c,a)** (full, 17,720 items): 42.64, against E06@500M 41.30 and stock 40.69.
+  - **E05 vs E06:** +1.33 [+0.16, +2.51]. The CI excludes 0, so rule 2 applies.
+  - **E05 vs stock:** +1.95 [+0.95, +2.95] (rule 4).
+- **Other paired results (E05 teacher vs stock):**
+  - **Own-repo EM (editor):** 31.25 vs 27.50, +3.75 [+1.52, +5.98].
+  - **Abstain unwanted (editor):** **0.38% vs 28.00%**. Own-repo suppression is 4.50 vs 3.38 (n.s.), so the model hasn't simply learnt to say nothing.
+  - **Standard (non-infill) SAFIM:** block −2.53 and block\_v2 −3.52 vs stock; avg(b,c,a) +0.96 (n.s.). Deployment uses infill.
+  - **Real-FIM per-character perplexity:** add 1.347 vs 1.350 (slightly better); edit 1.279 vs 1.274 (slightly worse).
+- **E06 (500M) result:** a longer run at the same LR did not help. Against stock, infill avg is +0.62 (n.s.), and block and block\_v2 regress in both modes. E06 is stored at `runs/teacher/e06-final/` (verified).
+- **Decision:**
+  - `checkpoints/teacher-0.5b-sft` = e05-lr5e-6 (HF + bf16 GGUF + SHA256SUMS, verified).
+  - E07 uses it as the teacher and pairs student evals against it (`TEACHER_REF=teacher-e05-lr5e-6`), replacing D038's "E06 teacher".
+- **Risk to check:** abstain-v2 and the training abstain examples may share construction artifacts. A drop from 28% to 0.4% after 50M tokens is large enough to need a look before the paper claims it.
+  - **Checks:** inspect what distinguishes abstain-eval items from real sites, and test on real editor captures (E02 sessions) where the model shouldn't suggest.
+- **Consequences:** C08 is supported. The paper's teacher is a short fine-tune; long fine-tuning forgets (E06 curve; C19).
