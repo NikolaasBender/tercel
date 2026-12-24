@@ -1,0 +1,41 @@
+# E07 diagnostic arm (ce-only) at lr 1e-4, D042; otherwise identical to train_e07_lr1e-4.toml
+# arm files (1e-4, 3e-4, 1e-3; 5e-5 or 3e-3 only under the page's edge rule). AD at the last layer.
+# uv run python -m tercel.train.distill configs/train_e07_lr1e-4.toml   (driver: src/tercel/train/e07.sh; the trainer
+# takes the GPU lock itself)
+[run]
+name = "e07diag-ce-only"
+out_dir = "runs/e07/diag-ce-only"
+teacher = ""
+student_init = "checkpoints/teacher-0.5b-sft"
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "data/shards/distill"
+val_split = "data/shards/val"
+seed = 0
+lr = 1e-4
+min_lr_ratio = 0.1
+warmup_steps = 100
+total_tokens = 50_000_000
+micro_batch = 1
+grad_accum = 4
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+lam = 0.0
+gamma = 0.0
+tau = 5.0
+ad_layer = -1
+ad_window = 1024
+chunk = 1024
+grad_ckpt = true
+ckpt_every_n_layers = 1
+flip_every = 100
+ckpt_every_tokens = 25_000_000
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "flex_attention"
+device = "cuda"
+verify_shards = true
+gguf = true
+gguf_args = ["--outtype", "tq2_0"]

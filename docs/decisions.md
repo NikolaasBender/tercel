@@ -550,3 +550,33 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Phase 5 deviation:** BitDistill's warm-up is 10B web tokens; tercel's would be code.
   - **E19 candidate:** an embedding-precision ablation (Q8\_0 / Q6\_K / F16) as a separate contribution.
 - **Consequences:** E08 costs 7 arms × about 2.1 h; E09 costs 8 arms × about 2.1 h. Both are 50M tokens per arm at 6.7k tok/s; schedule after E07. C11 stays "open".
+
+## D042 E07 picks lr 1e-4 (flat optimum at 5e-5 to 1e-4); two 50M diagnostic arms before E10
+
+- **Date:** 2026-12-24, 10:35 EST (written before either diagnostic arm ran)
+- **E07 evidence (50M tokens, teacher = E05-5e-6, AD at layer 23):**
+
+  | Peak LR | FIM val CE at 25M | at 50M | L2R val CE at 50M | fast SAFIM pass@1 (b / c / a / v2) |
+  | --- | --- | --- | --- | --- |
+  | 5e-5 (edge arm) | 5.13 | 4.549 | 4.525 | evals pending |
+  | **1e-4** | 5.19 | **4.544** | 4.514 | 0.00 / 0.00 / 0.00 / 0.00 |
+  | 3e-4 | 5.67 | 4.81 | 4.75 | 0.33 / 0.00 / 0.00 / 0.67 |
+  | 1e-3 | 6.50 | 5.42 | 5.35 | 0.00 / 0.00 / 0.00 / 1.33 |
+
+  - **Picking 1e-4:** every arm is about 0 on fast SAFIM, so the pre-registered tie-break (FIM val CE) picks **1e-4**, by 0.005 over 5e-5. That is a flat optimum between 5e-5 and 1e-4. The edge rule is satisfied: 1e-4 is not the lowest arm.
+  - **Own-repo EM** is 0 for every arm (85–100% empty). Parity screens pass: 1.49× and 2.56× the same-export floor.
+  - **Contrary to the literature,** the ternary student prefers the *lower* LR here (D041 cited 5–10× higher).
+- **Problem:** at 50M tokens the student is far from usable. Its val CE of 4.54 compares with 0.78 for the teacher and 16.8 right after surgery. The plan's Gate 1 (within about 2 SAFIM points of the teacher after 0.5–1B tokens, no warm-up) cannot be judged from E07.
+- **Decision:** before E10, run **two diagnostic 50M arms** at lr 1e-4, identical to the E07 1e-4 arm except:
+  1. `e07diag-ce-only`: no teacher, CE only (λ = γ = 0; the student is initialized from the same teacher weights). This is Phase 5's warm-up objective.
+  2. `e07diag-no-ad`: LD kept, AD off (γ = 0). This is E08's no-AD control, run early.
+  - **What they answer:** whether the KD terms, especially AD at γ = 1000, slow CE recovery at this budget.
+  - **Pre-registered reading:**
+    - If ce-only reaches a lower FIM val CE than the E07 1e-4 arm (4.544) by ≥ 0.1, the KD recipe is the bottleneck.
+    - If no-ad beats it by ≥ 0.1, AD is the bottleneck.
+    - Otherwise the token budget is.
+  - **Configs:** `configs/train_e07diag_{ce-only,no-ad}.toml`.
+- **Consequences:**
+  - About 4.5 h of GPU.
+  - The E10 token budget and whether to warm up first (Phase 5 ahead of E10) go to Nick with these numbers.
+  - The CPU evals of the diagnostic arms are skipped (fast SAFIM is at the floor); val CE is the metric.
