@@ -532,3 +532,21 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Risk to check:** abstain-v2 and the training abstain examples may share construction artifacts. A drop from 28% to 0.4% after 50M tokens is large enough to need a look before the paper claims it.
   - **Checks:** inspect what distinguishes abstain-eval items from real sites, and test on real editor captures (E02 sessions) where the model shouldn't suggest.
 - **Consequences:** C08 is supported. The paper's teacher is a short fine-tune; long fine-tuning forgets (E06 curve; C19).
+
+## D041 E08 and E09 redesigned from the literature review; E18 amended
+
+- **Date:** 2026-12-24 (source: [literature.md](literature.md))
+- **E08 (AD layer):** the arms become layers **23, 21, 19 and 14, plus a no-AD control**, with a second seed for the best two arms and the control.
+  - **Replaces** the plan's "last 3–4 layers".
+  - **Why:** published optima sit at about 75% depth (MiniLMv2, BitDistill's sweep), and AD sometimes hurts decoder QAT (LLM-QAT, TSLD).
+  - **C10 restated:** "a late band of layers beats an early one, and AD beats no AD", testable only with the control.
+- **E09 (loss mask):** arms A (current mask), B (all tokens, middle and context normalised separately, sentinel targets excluded), C (context weight 0.2) and D (CE on the middle only, LD on all positions). Two seeds each.
+  - **Metrics:** FIM EM, abstain precision and recall, middle length, L2R CE, wall-clock.
+  - **Why:** no paper tests the question. The nearest analogue (prompt-loss weight) favours about 0.2, and an all-token mean would shrink the middle's and the abstain rows' gradient.
+- **E18:** adds the stop-rule-factor sweep for stock vs teacher, the boundary suppression test on pre-commit Real-FIM Add sites, and the cursor-only classifier baseline (sent to AbstainCheck; amendment dated in E18).
+- **Recorded, not yet adopted:**
+  - **WSD-with-cooldown-branches** for any later "how many tokens" question.
+  - **Replay or KL-to-stock** if a teacher is ever trained longer.
+  - **Phase 5 deviation:** BitDistill's warm-up is 10B web tokens; tercel's would be code.
+  - **E19 candidate:** an embedding-precision ablation (Q8\_0 / Q6\_K / F16) as a separate contribution.
+- **Consequences:** E08 costs 7 arms × about 2.1 h; E09 costs 8 arms × about 2.1 h. Both are 50M tokens per arm at 6.7k tok/s; schedule after E07. C11 stays "open".
