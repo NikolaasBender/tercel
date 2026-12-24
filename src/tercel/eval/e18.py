@@ -861,7 +861,7 @@ def analyse_probes() -> dict[str, Any]:
             if not sid:
                 continue
             o: dict[str, Any] = {"n": len(sid)}
-            if s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol"):
+            if s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary"):
                 o["suppression_teacher_minus_stock"] = paired(
                     {i: not runs["teacher"][s][i]["shown_nonempty"] for i in sid},
                     {i: not runs["stock"][s][i]["shown_nonempty"] for i in sid})
@@ -891,6 +891,147 @@ def analyse_probes() -> dict[str, Any]:
                     out[f"unwanted_vs_C_{m}"] = paired(a, b)
         res[s] = out
     return res
+
+
+EOG_IDS = {151643, 151645, 151662, 151663, 151664}  # <|endoftext|> <|im_end|> <|fim_pad|> <|repo_name|> <|file_sep|>
+
+
+def infill_rule_terms(top: list[list[Any]], top_k: int = 40, top_p: float = 0.99) -> tuple[float, float, int]:
+    """(p_eog, p_txt, n) as llama_sampler_infill_apply sees them after top-k and top-p, from raw top-N log-probs."""
+    ps = sorted(((math.exp(lp), i) for i, lp in top if lp is not None), reverse=True)[:top_k]
+    s = sum(p for p, _ in ps)
+    kept, cum = [], 0.0
+    for p, i in ps:
+        cum += p / s
+        kept.append((p, i))
+        if cum >= top_p:
+            break
+    s2 = sum(p for p, _ in kept)
+    eog = sum(p for p, i in kept if i in EOG_IDS) / s2
+    return eog, 1.0 - eog, len(kept)
+
+
+def shown_at_k(rec: dict[str, Any], item: dict[str, Any], k: float) -> str | None:
+    """Displayed suggestion if the infill rule's constant were k (k >= 3): the k = 3 path cut at the first step where
+    k·p_eog·n > p_txt."""
+    for t, (_, _, top) in enumerate(rec["steps"]):
+        eog, txt, n = infill_rule_terms(top)
+        if k * eog * n > txt:
+            if t == len(rec["steps"]) - 1 and rec["steps"][t][0] in EOG_IDS:
+                break  # the run itself ended here
+            content = "".join(s[1] for s in rec["steps"][:t])
+            return postprocess_suggestion(content, cursor_context(item["before"], item["after"]))
+    return rec["shown"]
+
+
+def analyse_sweep() -> dict[str, Any]:
+    res: dict[str, Any] = {}
+    items = {s: {it["id"]: it for it in read_jsonl(OUT / "items" / f"{s}.jsonl")} for s in SWEEP_SETS}
+    for m in ("stock", "teacher"):
+        runs = {s: _load_run(m, s) for s in SWEEP_SETS}
+        if not all(runs.values()):
+            continue
+        # check: the simulated k = 3 rule never fires at a step that produced text
+        viol, n_text = 0, 0
+        for s in SWEEP_SETS:
+            for r in runs[s].values():
+                for cid, _, top in r["steps"]:
+                    if cid not in EOG_IDS:
+                        n_text += 1
+                        eog, txt, n = infill_rule_terms(top)
+                        viol += 3 * eog * n > txt
+        curve = []
+        for k in SWEEP_K:
+            unw = [bool((sh := shown_at_k(r, items["sweep_C"][i], k)) and sh.strip()) for i, r in runs["sweep_C"].items()]
+            sup, em = [], []
+            for i, r in runs["sweep_own"].items():
+                it = items["sweep_own"][i]
+                sh = shown_at_k(r, it, k)
+                sup.append(not (sh and sh.strip()))
+                em.append(sh is not None and sh == target_display(it, cursor_context(it["before"], it["after"])))
+            curve.append({"k": k, "unwanted": _pct(unw), "suppression": _pct(sup), "em_strict": _pct(em),
+                          "n_C": len(unw), "n_own": len(sup)})
+        res[m] = {"text_steps": n_text, "k3_rule_fires_on_text_step": int(viol), "curve": curve}
+    return res
+
+
+def cursor_baseline() -> Model:
+    """The step-1 surface model, saved as the standing cursor-only baseline (Amendment 1, A3)."""
+    m = Model(read_jsonl(OUT / "features" / "train.jsonl"), SURFACE)
+    (OUT / "cursor_baseline.json").write_text(json.dumps(
+        {"features": m.feats, "mean": m.mu.tolist(), "sd": m.sd.tolist(), "intercept": float(m.w[0]),
+         "coef": m.w[1:].tolist(), "trained_on": "E05 training rows (runs/e18/features/train.jsonl)"}, indent=1) + "\n")
+    return m
+
+
+def analyse_hard() -> dict[str, Any]:
+    """Unwanted / suppression on the items the cursor-only baseline gets wrong (Hard) and right (Easy)."""
+    from tercel.infill_format import InfillTokenizer
+
+    m = cursor_baseline()
+    tok = InfillTokenizer.from_pretrained()
+    ev = {r["id"]: r for r in read_jsonl(OUT / "features" / "eval.jsonl")}
+    out: dict[str, Any] = {}
+
+    def split(name: str, abstain: bool, feats: dict[str, dict[str, Any]], lab: dict[str, dict[str, bool]]) -> None:
+        ids = sorted(set(feats) & set(lab["teacher"]) & set(lab["stock"]))
+        if not ids:
+            return
+        sc = dict(zip(ids, m.score([feats[i] for i in ids])))
+        o: dict[str, Any] = {"n": len(ids)}
+        for part, cond in (("hard", lambda s: (s <= 0.5) if abstain else (s > 0.5)),
+                           ("easy", lambda s: (s > 0.5) if abstain else (s <= 0.5))):
+            pid = [i for i in ids if cond(sc[i])]
+            # abstain sets: unwanted = shown; completion sets: suppression = not shown
+            o[part] = paired({i: lab["teacher"][i] for i in pid}, {i: lab["stock"][i] for i in pid})
+        out[name] = {"metric": "unwanted" if abstain else "suppression", **o}
+
+    def shown(rows: dict[str, dict[str, Any]], abstain: bool) -> dict[str, bool]:
+        return {i: (r["shown_nonempty"] if abstain else not r["shown_nonempty"]) for i, r in rows.items()}
+
+    gpu = {"abstain_v2": ("abstain", True), "ownrepo_v2": ("ownrepo", False)}
+    for name, (d, ab) in gpu.items():
+        sub = "qwen2.5-coder-0.5b-bf16-full", "teacher-e05-lr5e-6-full"
+        lab = {mm: shown({r["id"]: r for r in read_jsonl(REPO_ROOT / "runs" / d / s / "items-editor.jsonl")}, ab)
+               for mm, s in zip(("stock", "teacher"), sub)}
+        split(name + " (GPU, D040)", ab, {i: r for i, r in ev.items() if i in lab["teacher"]}, lab)
+    saf = {mm: _safim_silence(n) for mm, n in (("stock", "qwen2.5-coder-0.5b-bf16"), ("teacher", "teacher-e05-lr5e-6"))}
+    split("safim (GPU, argmax, empty output)", False, {i: r for i, r in ev.items() if i in saf["teacher"]}, saf)
+    for s in PROBE_SETS + SWEEP_SETS:
+        runs = {mm: _load_run(mm, s) for mm in ("stock", "teacher")}
+        if not runs["stock"] or not runs["teacher"]:
+            continue
+        items = read_jsonl(OUT / "items" / f"{s}.jsonl")
+        feats = {it["id"]: request_features(_editor_body(it["before"], it["after"], it["chunks"]), tok) for it in items}
+        ab = not any(it["middle"] for it in items)
+        split(s, ab, feats, {mm: shown(runs[mm], ab) for mm in runs})
+    return out
+
+
+def plot_sweep(sweep: dict[str, Any], path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(6, 4.2))
+    for m, c in (("stock", "tab:blue"), ("teacher", "tab:red")):
+        if m not in sweep:
+            continue
+        cv = sweep[m]["curve"]
+        ax.plot([p["suppression"] for p in cv], [p["unwanted"] for p in cv], "o-", color=c, ms=3, label=m)
+        for p in cv:
+            if p["k"] in (3, 8, 32, 128, 1024):
+                ax.annotate(f"k={p['k']}", (p["suppression"], p["unwanted"]), fontsize=7, xytext=(3, 3),
+                            textcoords="offset points")
+    ax.set_xlabel("suppression on own-repo-v2 sample (% of real sites with nothing shown)")
+    ax.set_ylabel("unwanted on abstain-v2 C (% with a suggestion shown)")
+    ax.set_title("E18: infill stop-rule constant k (k·p(EOG)·n > p(text)), k ≥ 3", fontsize=9)
+    ax.grid(alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=150)
 
 
 def analyse_sessions() -> dict[str, Any]:
@@ -963,7 +1104,7 @@ def markdown(res: dict[str, Any]) -> str:
     out += ["", "## Probes: real completion sites (suppression %, teacher / stock, Δ [CI]; EM strict and useful %)", "",
             "| Set | Subset | n | suppression teacher / stock | Δ [CI] | disc. | EM teacher / stock | useful teacher / stock | "
             "teacher-only silent (stock useful there) |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
-    for s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol"):
+    for s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary"):
         for sub in ("all", "own", "public", "eol", "close"):
             o = pr.get(s, {}).get(sub)
             if o:
@@ -984,6 +1125,25 @@ def markdown(res: dict[str, Any]) -> str:
             u = o.get("useful_teacher_minus_stock")
             out.append(f"| {g} | {o['n']} ({o['n_sessions']}) | {_fmt_pair(o['silence_teacher_minus_stock'])} | "
                        f"{_fmt_pair(u) if u else '– | – | –'} |")
+    sw = res.get("sweep", {})
+    if sw:
+        out += ["", "## Stop-rule sweep (k ≥ 3; unwanted on sweep_C, suppression and EM on sweep_own)", "",
+                "| k | " + " | ".join(f"{m} unwanted | {m} suppression | {m} EM" for m in sw) + " |",
+                "| --- |" + " --- | --- | --- |" * len(sw)]
+        for j, k in enumerate(SWEEP_K):
+            out.append(f"| {k} | " + " | ".join(
+                f"{sw[m]['curve'][j]['unwanted']:.2f} | {sw[m]['curve'][j]['suppression']:.2f} | "
+                f"{sw[m]['curve'][j]['em_strict']:.2f}" for m in sw) + " |")
+        out.append("\n" + "; ".join(f"{m}: k=3 rule fires on {sw[m]['k3_rule_fires_on_text_step']} of "
+                                    f"{sw[m]['text_steps']} text steps" for m in sw))
+    hd = res.get("hard", {})
+    if hd:
+        out += ["", "## Cursor-only baseline: Hard (baseline wrong) vs Easy (teacher / stock | Δ [CI] | disc.)", "",
+                "| Set | metric | n | Hard n | Hard teacher / stock | Δ [CI] | disc. | Easy n | Easy teacher / stock | Δ [CI] | disc. |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for s, o in hd.items():
+            out.append(f"| {s} | {o['metric']} | {o['n']} | {o['hard']['n']} | {_fmt_pair(o['hard'])} | "
+                       f"{o['easy']['n']} | {_fmt_pair(o['easy'])} |")
     ca = res.get("capture", {})
     if ca:
         out += ["", f"## Real capture: {ca['n']} distinct main requests; silent teacher {ca['silent_teacher']}%, "
@@ -998,6 +1158,11 @@ def cmd_analyse(args: argparse.Namespace) -> None:
     res["probes"] = analyse_probes()
     res["sessions"] = analyse_sessions()
     res["capture"] = analyse_capture()
+    res["sweep"] = analyse_sweep()
+    if res["sweep"]:
+        plot_sweep(res["sweep"], REPO_ROOT / "figures" / "E18-stoprule-sweep.png")
+    if (OUT / "features" / "train.jsonl").exists():
+        res["hard"] = analyse_hard()
     (OUT / "results.json").write_text(json.dumps(res, indent=1) + "\n")
     (OUT / "results.md").write_text(markdown(res))
     print(markdown(res))

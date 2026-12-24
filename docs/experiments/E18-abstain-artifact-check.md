@@ -1,6 +1,6 @@
 # E18: is the teacher's abstention real, or a construction artifact?
 
-- **Status:** running (protocol fixed 2026-12-24 00:11 EST, before any probe or session run)
+- **Status:** running. Interim results for C, t1 and b1 (2026-12-24 03:12 EST). b3, b2, a5_boundary, sweep_C, sweep_own, t2, a4, capture and the 1,200 session states are still in the CPU queue (`scripts/e18_run_all.sh`, resumable). Protocol fixed 2026-12-24 00:11 EST, Amendment 1 at 01:20 EST.
 - **Phase:** 2 (teacher), feeds Phase 4 data
 - **Paper:** [C20](../../paper/claims.md#c20), [D040](../decisions.md#d040-teacher--e05s-50m-token-5e-6-run-d039-verdict-e07-pairs-against-it)
 
@@ -157,11 +157,49 @@ So in training, the position alone gives about even odds. A model that reaches 0
 
 ### Step 2: counterfactual probes
 
-Pending (queue running since 00:26 EST).
+Interim, 2026-12-24 03:12 EST. CPU runs, `runs/e18/runs/{stock,teacher}/<set>/items-editor.jsonl`; tables from `uv run python -m tercel.eval.e18 analyse` → `runs/e18/results.{json,md}`. Δ = teacher − stock in points, item bootstrap 95% CI, discordant pairs.
+
+**Control C** (abstain-v2 fast subset, 300). The teacher's CPU `content` is identical to its GPU run on 300/300 items; stock's CPU rate is 28.67% (GPU 29.0%).
+
+| Set | n | unwanted teacher / stock | Δ [CI] | disc. |
+| --- | --- | --- | --- | --- |
+| C all | 300 | 0.3 / 28.7 | −28.3 [−33.3, −23.3] | 85 |
+| C eol | 194 | 0.5 / 39.7 | −39.2 [−45.9, −32.5] | 76 |
+| C close | 106 | 0.0 / 8.5 | −8.5 [−14.2, −3.8] | 9 |
+| b1 `ws` (space before cursor) | 300 | 10.3 / 32.7 | −22.3 [−28.0, −16.7] | 93 |
+
+**Perturbed − control** (same base items): b1 raises the teacher's unwanted rate by **+10.0 points [+6.7, +13.7]** (32 items flip) and stock's by +4.0 [−0.3, +8.7]. The protocol's artifact bar is half the C gap, 14.2 points, so b1 is below it. Most of the teacher's 31 new suggestions are trailing comments (`// …`, `# …`, `// TODO`: 22 of 31). A space after a finished statement is weak evidence that the user means to type more, so b1 is not purely meaning-preserving. Still, the teacher reacts to one whitespace character much more than stock does.
+
+**t1: unfinished identifier, same cursor shape** (87 items):
+
+| Subset | n | suppression teacher / stock | Δ [CI] | disc. | EM strict teacher / stock | useful teacher / stock |
+| --- | --- | --- | --- | --- | --- | --- |
+| all | 87 | 8.1 / 1.1 | +6.9 [+2.3, +12.6] | 6 | 80.5 / 66.7 | 88.5 / 78.2 |
+| eol | 42 | 7.1 / 0.0 | +7.1 [+0.0, +16.7] | 3 | 78.6 / 47.6 | 85.7 / 66.7 |
+| close | 45 | 8.9 / 2.2 | +6.7 [+0.0, +15.6] | 3 | 82.2 / 84.4 | 91.1 / 88.9 |
+
+- Paired with the complete originals: the teacher is silent on 98.9% of them and on 8.1% of the unfinished versions. Removing half of the identifier flips 79 of 87 items from silent to suggesting, at the same cursor position, rest of line and layout. **The teacher reads whether the token is finished, not just where the cursor is.**
+- It also completes the truncated identifier better than stock: EM 80.5 vs 66.7.
+- The 6 teacher-only silences include ambiguous cases. One public example: `import fiddle as f` is valid Python as it stands.
+- Δ = +6.9 is below the 15-point artifact bar. It is not under the "real" bar either (< 5 with CI upper < 10).
+
+**Cursor-only baseline, Hard / Easy (Amendment 1, A3).** Saved as `runs/e18/cursor_baseline.json`. Hard = items the baseline gets wrong.
+
+| Set | metric | Hard n | Hard teacher / stock | Δ [CI] | Easy n | Easy teacher / stock | Δ [CI] |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| abstain-v2 (GPU, D040) | unwanted | 411 | 0.0 / 16.8 | −16.8 [−20.4, −13.1] | 389 | 0.8 / 39.9 | −39.1 [−44.0, −34.2] |
+| C (CPU) | unwanted | 151 | 0.0 / 19.2 | −19.2 [−25.8, −13.2] | 149 | 0.7 / 38.3 | −37.6 [−45.6, −29.5] |
+| own-repo-v2 (GPU) | suppression | 34 | 11.8 / 8.8 | +2.9 [−5.9, +14.7] | 766 | 4.2 / 3.1 | +1.0 [−0.5, +2.6] |
+| SAFIM infill (GPU, argmax) | suppression | 208 | 8.2 / 1.0 | +7.2 [+3.9, +11.1] | 22,083 | 0.1 / 0.0 | +0.0 [+0.0, +0.1] |
+| t1 | suppression | 20 | 5.0 / 0.0 | +5.0 [+0.0, +15.0] | 67 | 9.0 / 1.5 | +7.5 [+1.5, +14.9] |
+
+**C20 on the Hard partition:** 0.0% unwanted for the teacher vs 16.8% for stock (abstain-v2, 411 items the cursor-only classifier calls non-abstain). The drop holds where the cursor shape gives no help. Its size is smaller than on Easy items (stock 39.9%), because stock is already quieter on items that don't look like abstain sites.
+
+Pending: b2, b3, a5_boundary (Amendment A2), the stop-rule sweep (A1, `figures/E18-stoprule-sweep.png`), t2, a4.
 
 ### Step 3: real editing requests
 
-Pending.
+Pending: 1,200 session states and the 8 captured requests are queued last.
 
 ## Deviations from protocol
 
@@ -176,4 +214,18 @@ Pending.
 
 ## Takeaways
 
-Pending.
+Interim, 2026-12-24 03:12 EST; the verdict waits for the full queue.
+
+- **Leaning: mostly real, with a surface component.**
+  - In training, the cursor shape is a strong cue (CV AUC 0.977) and it carries over to abstain-v2 (AUC 0.939), but at abstain-shaped positions it gives only even odds (44% abstain).
+  - The teacher stays silent on abstain items the shape model misses (0.0% vs 16.8% unwanted on Hard).
+  - It starts suggesting on 92% of items once the identifier before the cursor is unfinished (t1).
+  - The surface part:
+    - one trailing space recovers +10 points of unwanted (b1);
+    - t1 suppression is still +6.9 above stock;
+    - in SAFIM the teacher goes silent after a Python block header `:` with the body missing (17/202 vs 2/202).
+- **Construction gap behind the surface part:** training never pairs "cursor at the end of a finished line" with a newline-initial answer (15 of 769 real completions at line-end SITE positions; 1 of 94 after a line-final `:`). At a line end the teacher learnt "stop, or continue this line", never "start the next line". t2, a4 and a5 will size the cost.
+- **Proposed decisions (to confirm after the full run):**
+  1. **Phase 4 data: balance, don't delete.** Add non-abstain FIM rows whose cursor meets the abstain rule. These are a line-end cursor whose middle is the real next statement (newline-initial; Real-FIM-style insertions), plus a block-header cursor whose body is removed. Their share should leave about 50% abstain at SITE positions of both kinds. Also add trailing-whitespace variants on both sides, so a space carries no label.
+  2. **Eval:** keep abstain-v2. Report its unwanted rate together with the cursor-only Hard split, t1-style contrast pairs (C20 = silent on the original *and* completing the contrast), and a Real-FIM boundary set (a5) as the suppression side, instead of own-repo-v2 suppression alone. Only 14% of own-repo-v2 items are abstain-shaped, so its 4.5% suppression says little about the boundary.
+  3. **C20 wording:** "silent where the code is complete" holds on contrast pairs. Scope it to llama.vscode-triggered positions, and state the end-of-line cost once a4 and a5 are in.
