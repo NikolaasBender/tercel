@@ -1,0 +1,80 @@
+{
+  "_doc": "E10 parity (docs/experiments/E10-distill-full.md; D035): each data point's export (300M = branch b250, 600M = branch b500, 1B = main) vs its deployment GGUF (TQ2_0+Q2_0, Q8_0 embedding) on the fork's CPU build. Screen: --limit 20 at every point; gate: --limit 50 at 1B. Same-export floor from scripts/parity_noise_floor.py --config configs/parity_e10.json --export <export> --modes per-token. Pass = mean KL <= 3x that floor (D033/D035); the D014 thresholds below are diagnostics only. Prefix e10 = teacher-v2 runs, e10tv1 = teacher-v1 variant. Run by src/tercel/train/e10.sh.",
+  "export": "runs/e10/main/exports/step61036-1000M",
+  "prompts": "configs/parity_prompts.jsonl",
+  "reference": {
+    "device": "cpu",
+    "threads": 8,
+    "dtype": "float32",
+    "allow_tf32": false
+  },
+  "llama": {
+    "tree": "tercel",
+    "ctx": 4096,
+    "batch": 4096,
+    "ubatch": 1024,
+    "threads": 16,
+    "cache_type": "f16",
+    "flash_attn": "auto"
+  },
+  "thresholds": {
+    "top1_agreement_min": 0.99,
+    "mean_kl_max": 0.01
+  },
+  "variants": {
+    "e10-300M-tq2_0-q8emb-cpu": {
+      "export": "runs/e10/b250/exports/step18311-300M",
+      "gguf": "runs/e10/b250/gguf/e10-b250-step18311-300M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e10-600M-tq2_0-q8emb-cpu": {
+      "export": "runs/e10/b500/exports/step36622-600M",
+      "gguf": "runs/e10/b500/gguf/e10-b500-step36622-600M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e10-1B-tq2_0-q8emb-cpu": {
+      "export": "runs/e10/main/exports/step61036-1000M",
+      "gguf": "runs/e10/main/gguf/e10-main-step61036-1000M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e10tv1-300M-tq2_0-q8emb-cpu": {
+      "export": "runs/e10-tv1/b250/exports/step18311-300M",
+      "gguf": "runs/e10-tv1/b250/gguf/e10tv1-b250-step18311-300M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e10tv1-600M-tq2_0-q8emb-cpu": {
+      "export": "runs/e10-tv1/b500/exports/step36622-600M",
+      "gguf": "runs/e10-tv1/b500/gguf/e10tv1-b500-step36622-600M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    },
+    "e10tv1-1B-tq2_0-q8emb-cpu": {
+      "export": "runs/e10-tv1/main/exports/step61036-1000M",
+      "gguf": "runs/e10-tv1/main/gguf/e10tv1-main-step61036-1000M-tq2_0.gguf",
+      "convert": [
+        "--outtype",
+        "tq2_0"
+      ],
+      "backend": "cpu"
+    }
+  }
+}

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import math
 import random
 import subprocess
 from pathlib import Path
@@ -18,10 +20,10 @@ from tercel.data.pack import ShardWriter
 from tercel.student import load_ternary_v1
 from tercel.student.losses import BitDistillLoss, DistillConfig
 from tercel.train.data import IGNORE, ShardRows, stack_rows
-from tercel.train.distill import Config, DistillObjective, DistillTrainer, window_start
+from tercel.train.distill import Config, DistillObjective, DistillTrainer, schedule_lr, window_start, wsd_decay_start
 from tercel.train.distill_gguf import gguf_name
 from tercel.train.finetune import Config as FtConfig
-from tercel.train.finetune import Trainer
+from tercel.train.finetune import Trainer, lr_at
 
 ROOT = Path(__file__).resolve().parents[1]
 STEP_TOKENS = SEQ * 4  # micro_batch 2 x grad_accum 2 rows of SEQ tokens
