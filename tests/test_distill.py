@@ -269,3 +269,149 @@ def test_e07_configs_differ_only_in_lr():
         v = parity["variants"][f"{c.name}-tq2_0-q8emb-cpu"]
         assert v["gguf"] == f"{c.out_dir}/gguf/{c.name}-step03052-50M-tq2_0.gguf"
         assert v["export"] == f"{c.out_dir}/exports/step03052-50M"
+
+
+# --------------------------------------------------------------------------- schedules and cooldown branches
+
+
+def _lr_hash(xs: list[float]) -> str:
+    return hashlib.sha256(json.dumps(xs).encode()).hexdigest()[:16]
+
+
+def test_old_configs_keep_schedule_and_fingerprint():
+    """E05/E07/E08 configs: the same LR at every step and the same state fingerprint as before WSD existed
+    (hashes taken from the pre-WSD code on 2026-12-24; runs/e07/lr1e-4/state has d110c376…)."""
+    c = Config.load(ROOT / "configs" / "train_e07_lr1e-4.toml")
+    n = math.ceil(c.total_tokens / 16384)
+    seq = [schedule_lr(c, s, n, 16384) for s in range(n)]
+    assert seq == [lr_at(c, s, n) for s in range(n)]
+    assert _lr_hash(seq) == "bf04cb96d9cc1ecd"
+    assert c.fingerprint() == "d110c376ec0a3be2bade4ba18e919f374633a9051f7aac87be586e923f6567b5"
+    assert Config.load(ROOT / "configs" / "train_e08_ad19.toml").fingerprint() == \
+        "9b5954a4c550256e39d2c3cd80d96660edd32f0fd7ec214d49f6717ebbb8b097"
+    for p in sorted((ROOT / "configs").glob("train_e0[78]*.toml")):
+        c = Config.load(p)
+        n = math.ceil(c.total_tokens / 16384)
+        assert [schedule_lr(c, s, n, 16384) for s in range(n)] == [lr_at(c, s, n) for s in range(n)], p.name
+    f = FtConfig.load(ROOT / "configs" / "train_e05_lr5e-6.toml")
+    n = math.ceil(f.total_tokens / 32768)
+    assert _lr_hash([lr_at(f, s, n) for s in range(n)]) == "c3cb2901166df3d4"
+    assert f.fingerprint() == "08034e33c6aab9db4761ead0e2a6d24138ed73481ae7ff7ebe69d20a87b6c0f2"
+
+
+def test_wsd_schedule():
+    c = Config(name="x", out_dir="x", schedule="wsd", lr=1e-4, warmup_steps=10, min_lr_ratio=0.0,
+               total_tokens=100 * 16384, decay_tokens=20 * 16384)
+    lr = [schedule_lr(c, s, 100, 16384) for s in range(100)]
+    assert wsd_decay_start(c, 100, 16384) == 80
+    assert lr[0] == pytest.approx(1e-5) and lr[9] == pytest.approx(1e-4)
+    assert lr[10:81] == [1e-4] * 71
+    assert lr[95] == pytest.approx(1e-4 * (1 - math.sqrt(15 / 20)))
+    assert lr[99] == pytest.approx(1e-4 * (1 - math.sqrt(19 / 20)))
+    assert all(x >= y for x, y in zip(lr[10:], lr[11:]))
+    c.min_lr_ratio = 0.1
+    assert schedule_lr(c, 99, 100, 16384) == pytest.approx(1e-5 + 9e-5 * (1 - math.sqrt(19 / 20)))
+
+
+def _same_run(a: Path, b: Path, ma, mb, skip_b: int = 0) -> None:
+    keys = ("step", "loss", "ce", "ld", "ad", "grad_norm", "lr", "flip_rate")
+    for k, v in ma.model.state_dict().items():
+        assert torch.equal(v, mb.model.state_dict()[k]), k
+    ra = [tuple(r.get(k) for k in keys) for r in jsonl(a / "train.jsonl")]
+    rb = [tuple(r.get(k) for k in keys) for r in jsonl(b / "train.jsonl")][skip_b:]
+    assert ra == rb
+    assert jsonl(a / "exports.jsonl")[-1]["model_sha256"] == jsonl(b / "exports.jsonl")[-1]["model_sha256"]
+
+
+def test_cooldown_branch_is_exact_and_leaves_main_unaffected(root: Path):
+    T = STEP_TOKENS
+    main_kw = dict(schedule="wsd", total_tokens=T * 20, decay_tokens=T * 4, min_lr_ratio=0.0)
+    br_kw = dict(main_kw, total_tokens=T * 10, decay_tokens=T * 2, ckpt_every_tokens=T * 1000)
+    ref = DistillTrainer(cfg_for(root, "wsd-ref", **main_kw), root=root)
+    ref.run()
+    # one call runs through the mark as two segments, leaves the mark's state behind and equals the reference
+    first = DistillTrainer(cfg_for(root, "wsd-main", branch_marks_tokens=[T * 8], **main_kw), root=root)
+    assert first.run() == "ok"
+    mark = root / "wsd-main" / "marks" / "step00008-0M"
+    assert (mark / "SHA256SUMS").exists() and json.loads((mark / "trainer.json").read_text())["step"] == 8
+    seg = [s["until_step"] for s in jsonl(root / "wsd-main" / "segments.jsonl")]
+    assert seg == [8, 20]
+    _same_run(root / "wsd-ref", root / "wsd-main", ref, first)
+    # the E10 order: main to the mark, the branch from the mark, then the rest of main in a new process
+    import shutil
+
+    shutil.rmtree(root / "wsd-main")
+    DistillTrainer(cfg_for(root, "wsd-main", branch_marks_tokens=[T * 8], **main_kw), root=root).run(T * 8)
+    br = DistillTrainer(cfg_for(root, "wsd-b8", init_state="wsd-main/marks/step00008-0M", **br_kw), root=root)
+    assert br.step == 8 and br.run() == "ok" and br.step == 10
+    assert [r["lr"] for r in jsonl(root / "wsd-b8" / "train.jsonl")] == \
+        pytest.approx([3e-3, 3e-3 * (1 - math.sqrt(0.5))])
+    main = DistillTrainer(cfg_for(root, "wsd-main", branch_marks_tokens=[T * 8], **main_kw), root=root)
+    assert main.step == 8 and main.run() == "ok"
+    _same_run(root / "wsd-ref", root / "wsd-main", ref, main)  # the branch left the main run bit-exact
+    fresh = DistillTrainer(cfg_for(root, "wsd-fresh", **br_kw), root=root)
+    fresh.run()
+    _same_run(root / "wsd-b8", root / "wsd-fresh", br, fresh, skip_b=8)  # branch == its config run from scratch
+    assert json.loads((root / "wsd-b8" / "init_state.json").read_text())["step"] == 8
+
+
+def test_branch_refuses_incompatible_source(root: Path):
+    T = STEP_TOKENS
+    main_kw = dict(schedule="wsd", total_tokens=T * 12, decay_tokens=T * 2, min_lr_ratio=0.0)
+    DistillTrainer(cfg_for(root, "wsd-src", branch_marks_tokens=[T * 4], **main_kw), root=root).run(T * 4)
+    init = "wsd-src/marks/step00004-0M"
+    ok = dict(main_kw, total_tokens=T * 6, decay_tokens=T * 2, init_state=init)
+    with pytest.raises(SystemExit, match="differs from its source"):
+        DistillTrainer(cfg_for(root, "bad-lr", **{**ok, "lr": 1e-3}), root=root)
+    with pytest.raises(SystemExit, match="decay starts"):
+        DistillTrainer(cfg_for(root, "bad-decay", **{**ok, "decay_tokens": T * 3}), root=root)
+    with open(root / init / "rng.pt", "ab") as f:
+        f.write(b"x")
+    with pytest.raises(SystemExit, match="sha256 mismatch"):
+        DistillTrainer(cfg_for(root, "bad-sums", **ok), root=root)
+
+
+def test_e10_configs_branch_points():
+    """The E10 configs: branches start their decay exactly at the main run's marks, keep its LR before them, and
+    differ from it only where a branch may; the teacher-v1 variants differ from v2 only in teacher, names and paths."""
+    from dataclasses import asdict
+
+    tps = 4 * 4096
+    e07 = asdict(Config.load(ROOT / "configs" / "train_e07_lr1e-4.toml"))
+    for pre, root_dir in (("train_e10_", "runs/e10"), ("train_e10_tv1_", "runs/e10-tv1")):
+        main = Config.load(ROOT / "configs" / f"{pre}main.toml")
+        n_main = math.ceil(main.total_tokens / tps)
+        assert main.schedule == "wsd" and main.lr == 1e-4 and n_main == 61036
+        assert wsd_decay_start(main, n_main, tps) == 48829  # 800.0M tokens: the last 20 % decay
+        d = {k for k, v in asdict(main).items() if v != e07[k]}
+        assert d <= {"name", "out_dir", "teacher", "train_split", "total_tokens", "min_lr_ratio", "ckpt_every_tokens",
+                     "schedule", "decay_tokens", "branch_marks_tokens"}, d
+        marks = [math.ceil(m / tps) for m in main.branch_marks_tokens]
+        for b, mark in zip(("b250", "b500"), marks):
+            br = Config.load(ROOT / "configs" / f"{pre}{b}.toml")
+            n = math.ceil(br.total_tokens / tps)
+            assert wsd_decay_start(br, n, tps) == mark
+            assert br.init_state == f"{root_dir}/main/marks/step{mark:05d}-{mark * tps / 1e6:.0f}M"
+            assert abs((n - mark) * tps - 0.2 * mark * tps) < tps  # decays over the next 20 % of its tokens
+            diff = {k for k, v in asdict(br).items() if v != asdict(main)[k]}
+            assert diff <= set(Config.BRANCH_FREE) | {"out_dir", "branch_marks_tokens"}, diff
+            assert all(schedule_lr(br, s, n, tps) == schedule_lr(main, s, n_main, tps) for s in range(mark))
+    for f in ("main", "b250", "b500"):
+        a = asdict(Config.load(ROOT / "configs" / f"train_e10_{f}.toml"))
+        b = asdict(Config.load(ROOT / "configs" / f"train_e10_tv1_{f}.toml"))
+        assert {k for k in a if a[k] != b[k]} <= {"teacher", "name", "out_dir", "init_state"}
+        assert a["teacher"] == "checkpoints/teacher-0.5b-sft-v2" and b["teacher"] == "checkpoints/teacher-0.5b-sft"
+
+
+def test_e10_stop_rule():
+    from tercel.train.distill_report import e10_stop
+
+    t = 0.78
+    assert e10_stop({300: (4.0, 0.5)}, t)["stop"]  # gap 3.22 > 3.0 and SAFIM < 2
+    assert not e10_stop({300: (4.0, 2.5)}, t)["stop"]  # SAFIM already moving
+    assert not e10_stop({300: (3.5, 0.0)}, t)["stop"]  # gap 2.72 <= 3.0: on E07's trend, go on to 600M
+    r = e10_stop({300: (2.78, 1.0), 600: (1.78, 5.0)}, t)  # gap 2.0 -> 1.0: alpha 1, 1B gap 0.6
+    assert r["alpha"] == pytest.approx(1.0) and r["gap_1b_predicted"] == pytest.approx(0.6) and r["stop"]
+    assert not e10_stop({300: (2.78, 1.0), 600: (1.78, 12.0)}, t)["stop"]  # SAFIM >= 10 at 600M
+    assert not e10_stop({300: (2.78, 1.0), 600: (1.38, 5.0)}, t)["stop"]  # gap 2.0 -> 0.6: 1B gap ~0.33
+    assert e10_stop({300: (2.0, 1.0), 600: (2.1, 3.0)}, t)["stop"]  # no progress: alpha < 0

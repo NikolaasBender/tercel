@@ -225,20 +225,23 @@ class Trainer:
         if old.exists():
             shutil.rmtree(old)
 
-    def load_state(self) -> None:
-        meta = json.loads((self.state_dir / "trainer.json").read_text())
-        if meta["fingerprint"] != self.cfg.fingerprint():
-            raise SystemExit(f"{self.state_dir}: saved under a different config; refusing to resume")
-        self.model.load_state_dict(torch.load(self.state_dir / "model.pt", map_location=self.dev))
-        self.opt.load_state_dict(torch.load(self.state_dir / "optimizer.pt", map_location=self.dev))
-        rng = torch.load(self.state_dir / "rng.pt")
+    def load_state(self, state_dir: Path | None = None, check_fingerprint: bool = True) -> None:
+        """Restore from `state_dir` (default: this run's). Without `check_fingerprint` the caller has checked that
+        the saved config is compatible (a cooldown branch starting from another run's state)."""
+        d = self.state_dir if state_dir is None else state_dir
+        meta = json.loads((d / "trainer.json").read_text())
+        if check_fingerprint and meta["fingerprint"] != self.cfg.fingerprint():
+            raise SystemExit(f"{d}: saved under a different config; refusing to resume")
+        self.model.load_state_dict(torch.load(d / "model.pt", map_location=self.dev))
+        self.opt.load_state_dict(torch.load(d / "optimizer.pt", map_location=self.dev))
+        rng = torch.load(d / "rng.pt")
         torch.set_rng_state(rng["torch"])
         if "cuda" in rng and self.dev.type == "cuda":
             torch.cuda.set_rng_state(rng["cuda"], self.dev)
         o = meta["order"]
         self.order = RowOrder(o["n"], o["seed"], o["epoch"], o["pos"])
         self.step = meta["step"]
-        self._load_extra(self.state_dir)
+        self._load_extra(d)
 
     def _save_extra(self, state_dir: Path) -> None:
         """Subclass hook: write extra resumable state into `state_dir` (before it is renamed into place)."""

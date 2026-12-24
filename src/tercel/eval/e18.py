@@ -13,9 +13,11 @@ Protocol and results: docs/experiments/E18-abstain-artifact-check.md. Everything
 CLI::
 
     uv run python -m tercel.eval.e18 build
-    uv run python -m tercel.eval.e18 run --model <gguf> --name <name> [--sets C,b1_ws,...]
+    uv run python -m tercel.eval.e18 run --model <gguf> --name <name> [--sets C,b1_ws,...] [--tree tercel]
     uv run python -m tercel.eval.e18 features
-    uv run python -m tercel.eval.e18 analyse
+    uv run python -m tercel.eval.e18 analyse                       # the E18 page: teacher vs stock
+    uv run python -m tercel.eval.e18 analyse --pairs a:b[,c:d] [--gpu-names a=<gpu run>,...]
+                                                  # -> runs/e18/pairs/results-<a>-vs-<b>.{json,md}
 """
 
 from __future__ import annotations
@@ -43,6 +45,13 @@ from tercel.infill_format import (VscodeConfig, cursor_context, postprocess_sugg
 OUT = REPO_ROOT / "runs" / "e18"
 SEED = 20261224
 CPU_SERVER = "taskset -c 8-15 scripts/llama.sh --backend cpu llama-server"
+
+
+def cpu_server(tree: str = "upstream") -> str:
+    """The CPU llama-server command; tree "tercel" serves from the fork (needed for ternary students)."""
+    return CPU_SERVER if tree == "upstream" else CPU_SERVER.replace("scripts/llama.sh", f"scripts/llama.sh --tree {tree}")
+
+
 THREADS = 8
 PROBE_SETS = ("C", "b1_ws", "b2_noring", "b3_blank", "t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary",
               "a5_enter")
@@ -50,6 +59,8 @@ SWEEP_SETS = ("sweep_C", "sweep_own")
 SWEEP_K = (3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 128, 256, 512, 1024)
 N_PROBS = 40
 MODELS = {"stock": "runs/abstain/qwen2.5-coder-0.5b-bf16-full", "teacher": "runs/abstain/teacher-e05-lr5e-6-full"}
+ROLES = {"teacher": "teacher", "stock": "stock"}  # table role -> e18 run name (runs/e18/runs/<name>/); analyse --pairs
+GPU_NAMES = {"teacher": "teacher-e05-lr5e-6", "stock": "qwen2.5-coder-0.5b-bf16"}  # e18 run name -> GPU-harness run
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$")
 CLOSERS_ONLY = re.compile(r"^[\s)\]}>;:,'\"`]*$")
 COMMENT_START = ("#", "//", "/*", "*", "--", "<!--")
@@ -412,7 +423,7 @@ def useful(shown: str | None, target: str | None) -> bool:
     return len(re.sub(r"\s", "", shown[:n])) >= 3
 
 
-def _start_server(model: str, log: Path):
+def _start_server(model: str, log: Path, tree: str = "upstream"):
     from tercel.eval.client import LlamaServer
 
     cfg = load_cfg()
@@ -420,7 +431,7 @@ def _start_server(model: str, log: Path):
     srv_args = [*srv_args, "-t", str(THREADS), "-tb", str(THREADS)]
     import shlex
 
-    return LlamaServer(model, server_cmd=shlex.split(CPU_SERVER), ctx_size=ctx, ngl=0, extra_args=srv_args,
+    return LlamaServer(model, server_cmd=shlex.split(cpu_server(tree)), ctx_size=ctx, ngl=0, extra_args=srv_args,
                        log_path=log), srv_args, ctx
 
 
@@ -430,7 +441,7 @@ def _step_record(p: dict[str, Any]) -> list[Any]:
 
 
 def run_states(model: str, items: list[dict[str, Any]], out_dir: Path, cache_prompt: bool, raw_body: bool = False,
-               fname: str = "items-editor.jsonl", n_probs: int = 0) -> list[dict[str, Any]]:
+               fname: str = "items-editor.jsonl", n_probs: int = 0, tree: str = "upstream") -> list[dict[str, Any]]:
     """Editor-mode requests in item order on one CPU slot; ``cache_prompt`` as the editor sends it. Resumable."""
     out_dir.mkdir(parents=True, exist_ok=True)
     part = out_dir / (fname + ".partial")
@@ -442,9 +453,9 @@ def run_states(model: str, items: list[dict[str, Any]], out_dir: Path, cache_pro
             except json.JSONDecodeError:
                 continue
             done[r["id"]] = r
-    srv, srv_args, ctx_size = _start_server(model, out_dir / "server.log")
+    srv, srv_args, ctx_size = _start_server(model, out_dir / "server.log", tree)
     prov = provenance(model, srv_args, ctx_size, extra={"n_items": len(items), "cache_prompt": cache_prompt,
-                                                         "server_cmd": CPU_SERVER})
+                                                         "server_cmd": cpu_server(tree), "llama_tree": tree})
     rows = []
     cfg = VscodeConfig()
     with srv, open(part, "a") as f:
@@ -484,7 +495,8 @@ def run_states(model: str, items: list[dict[str, Any]], out_dir: Path, cache_pro
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    os.environ["TERCEL_LLAMA_SERVER"] = CPU_SERVER
+    server = cpu_server(args.tree)
+    os.environ["TERCEL_LLAMA_SERVER"] = server
     for name in args.sets.split(","):
         items = read_jsonl(OUT / "items" / f"{name}.jsonl")
         if args.limit:
@@ -495,14 +507,14 @@ def cmd_run(args: argparse.Namespace) -> None:
             continue
         print(f"[e18] {args.name} {name}: {len(items)} items", flush=True)
         if name == "sessions":
-            run_states(args.model, items, out_dir, cache_prompt=not args.no_cache)
+            run_states(args.model, items, out_dir, cache_prompt=not args.no_cache, tree=args.tree)
         elif name == "capture":
-            run_states(args.model, items, out_dir, cache_prompt=False, raw_body=True)
+            run_states(args.model, items, out_dir, cache_prompt=False, raw_body=True, tree=args.tree)
         elif name in SWEEP_SETS:
-            run_states(args.model, items, out_dir, cache_prompt=False, n_probs=N_PROBS)
+            run_states(args.model, items, out_dir, cache_prompt=False, n_probs=N_PROBS, tree=args.tree)
         else:
             run_editor_items(args.model, items, ["editor"], out_dir, parallel=1, threads=THREADS,
-                             extra={"set": f"e18/{name}", "server_cmd": CPU_SERVER})
+                             extra={"set": f"e18/{name}", "server_cmd": server, "llama_tree": args.tree})
 
 
 # ---------------------------------------------------------------------------------------------
@@ -869,9 +881,9 @@ def _safim_silence(model: str) -> dict[str, bool]:
     return out
 
 
-def analyse_probes() -> dict[str, Any]:
+def analyse_probes(names: dict[str, str] = ROLES) -> dict[str, Any]:
     res: dict[str, Any] = {}
-    runs = {m: {s: _load_run(m, s) for s in PROBE_SETS + ("b4_short",)} for m in ("stock", "teacher")}
+    runs = {m: {s: _load_run(names[m], s) for s in PROBE_SETS + ("b4_short",)} for m in ("stock", "teacher")}
     items = {s: {it["id"]: it for it in read_jsonl(OUT / "items" / f"{s}.jsonl")} for s in PROBE_SETS + ("b4_short",)}
     for s in PROBE_SETS + ("b4_short",):
         if not runs["teacher"][s] or not runs["stock"][s]:
@@ -957,11 +969,11 @@ def shown_at_k(rec: dict[str, Any], item: dict[str, Any], k: float) -> str | Non
     return rec["shown"]
 
 
-def analyse_sweep() -> dict[str, Any]:
+def analyse_sweep(names: dict[str, str] = ROLES) -> dict[str, Any]:
     res: dict[str, Any] = {}
     items = {s: {it["id"]: it for it in read_jsonl(OUT / "items" / f"{s}.jsonl")} for s in SWEEP_SETS}
     for m in ("stock", "teacher"):
-        runs = {s: _load_run(m, s) for s in SWEEP_SETS}
+        runs = {s: _load_run(names[m], s) for s in SWEEP_SETS}
         if not all(runs.values()):
             continue
         # check: the simulated k = 3 rule never fires at a step that produced text
@@ -997,7 +1009,8 @@ def cursor_baseline() -> Model:
     return m
 
 
-def analyse_hard() -> dict[str, Any]:
+def analyse_hard(names: dict[str, str] = ROLES, gpu_names: dict[str, str] = GPU_NAMES,
+                 e18_labels: bool = True) -> dict[str, Any]:
     """Unwanted / suppression on the items the cursor-only baseline gets wrong (Hard) and right (Easy)."""
     from tercel.infill_format import InfillTokenizer
 
@@ -1023,15 +1036,21 @@ def analyse_hard() -> dict[str, Any]:
         return {i: (r["shown_nonempty"] if abstain else not r["shown_nonempty"]) for i, r in rows.items()}
 
     gpu = {"abstain_v2": ("abstain", True), "ownrepo_v2": ("ownrepo", False)}
-    for name, (d, ab) in gpu.items():
-        sub = "qwen2.5-coder-0.5b-bf16-full", "teacher-e05-lr5e-6-full"
-        lab = {mm: shown({r["id"]: r for r in read_jsonl(REPO_ROOT / "runs" / d / s / "items-editor.jsonl")}, ab)
-               for mm, s in zip(("stock", "teacher"), sub)}
-        split(name + " (GPU, D040)", ab, {i: r for i, r in ev.items() if i in lab["teacher"]}, lab)
-    saf = {mm: _safim_silence(n) for mm, n in (("stock", "qwen2.5-coder-0.5b-bf16"), ("teacher", "teacher-e05-lr5e-6"))}
-    split("safim (GPU, argmax, empty output)", False, {i: r for i, r in ev.items() if i in saf["teacher"]}, saf)
+    gn = {mm: gpu_names.get(names[mm]) for mm in ("stock", "teacher")}
+    if all(gn.values()):  # GPU-harness runs of both models (runs/{abstain,ownrepo}/<name>-full, runs/safim/<name>)
+        for name, (d, ab) in gpu.items():
+            paths = {mm: REPO_ROOT / "runs" / d / f"{gn[mm]}-full" / "items-editor.jsonl" for mm in ("stock", "teacher")}
+            if not all(p.exists() for p in paths.values()):
+                continue
+            lab = {mm: shown({r["id"]: r for r in read_jsonl(p)}, ab) for mm, p in paths.items()}
+            split(name + (" (GPU, D040)" if e18_labels else " (editor)"), ab,
+                  {i: r for i, r in ev.items() if i in lab["teacher"]}, lab)
+        if all((REPO_ROOT / "runs" / "safim" / gn[mm] / "infill" / "block_v2").exists() for mm in gn):
+            saf = {mm: _safim_silence(gn[mm]) for mm in ("stock", "teacher")}
+            split("safim (GPU, argmax, empty output)" if e18_labels else "safim (infill, empty output)", False,
+                  {i: r for i, r in ev.items() if i in saf["teacher"]}, saf)
     for s in PROBE_SETS + SWEEP_SETS:
-        runs = {mm: _load_run(mm, s) for mm in ("stock", "teacher")}
+        runs = {mm: _load_run(names[mm], s) for mm in ("stock", "teacher")}
         if not runs["stock"] or not runs["teacher"]:
             continue
         items = read_jsonl(OUT / "items" / f"{s}.jsonl")
@@ -1067,9 +1086,9 @@ def plot_sweep(sweep: dict[str, Any], path: Path) -> None:
     fig.savefig(path, dpi=150)
 
 
-def analyse_sessions() -> dict[str, Any]:
+def analyse_sessions(names: dict[str, str] = ROLES) -> dict[str, Any]:
     items = {it["id"]: it for it in read_jsonl(OUT / "items" / "sessions.jsonl")}
-    runs = {m: _load_run(m, "sessions") for m in ("stock", "teacher")}
+    runs = {m: _load_run(names[m], "sessions") for m in ("stock", "teacher")}
     if not runs["stock"] or not runs["teacher"]:
         return {}
     ids = sorted(set(runs["stock"]) & set(runs["teacher"]))
@@ -1097,8 +1116,8 @@ def analyse_sessions() -> dict[str, Any]:
     return res
 
 
-def analyse_capture() -> dict[str, Any]:
-    runs = {m: _load_run(m, "capture") for m in ("stock", "teacher")}
+def analyse_capture(names: dict[str, str] = ROLES) -> dict[str, Any]:
+    runs = {m: _load_run(names[m], "capture") for m in ("stock", "teacher")}
     if not runs["stock"] or not runs["teacher"]:
         return {}
     ids = sorted(runs["stock"])
@@ -1114,10 +1133,12 @@ def _fmt_pair(p: dict[str, Any] | None) -> str:
     return f"{p['a']:.1f} / {p['b']:.1f} | {p['delta']:+.1f} [{lo:+.1f}, {hi:+.1f}] | {p['discordant']}"
 
 
-def markdown(res: dict[str, Any]) -> str:
-    """Tables for the E18 page, straight from results.json."""
-    out = ["## Probes: abstain items (unwanted %, teacher / stock, Δ teacher − stock [95% CI], discordant)", "",
-           "| Set | Subset | n | teacher / stock | Δ [CI] | disc. | raw non-empty teacher / stock |",
+def markdown(res: dict[str, Any], a: str = "teacher", b: str = "stock") -> str:
+    """Tables for the E18 page, straight from results.json. `a` and `b` label the teacher and stock roles
+    (analyse --pairs); the defaults give the E18 page."""
+    lab = {"teacher": a, "stock": b}
+    out = [f"## Probes: abstain items (unwanted %, {a} / {b}, Δ {a} − {b} [95% CI], discordant)", "",
+           f"| Set | Subset | n | {a} / {b} | Δ [CI] | disc. | raw non-empty {a} / {b} |",
            "| --- | --- | --- | --- | --- | --- | --- |"]
     pr = res.get("probes", {})
     for s in ("C", "b1_ws", "b2_noring", "b3_blank"):
@@ -1133,10 +1154,10 @@ def markdown(res: dict[str, Any]) -> str:
         for m in ("teacher", "stock"):
             p = pr.get(s, {}).get(f"unwanted_vs_C_{m}")
             if p:
-                out.append(f"| {s} | {m} | {p['n']} | {_fmt_pair(p)} |")
-    out += ["", "## Probes: real completion sites (suppression %, teacher / stock, Δ [CI]; EM strict and useful %)", "",
-            "| Set | Subset | n | suppression teacher / stock | Δ [CI] | disc. | EM teacher / stock | useful teacher / stock | "
-            "teacher-only silent (stock useful there) |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+                out.append(f"| {s} | {lab[m]} | {p['n']} | {_fmt_pair(p)} |")
+    out += ["", f"## Probes: real completion sites (suppression %, {a} / {b}, Δ [CI]; EM strict and useful %)", "",
+            f"| Set | Subset | n | suppression {a} / {b} | Δ [CI] | disc. | EM {a} / {b} | useful {a} / {b} | "
+            f"{a}-only silent ({b} useful there) |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for s in ("t1_trunc_ident", "t2_trunc_tail", "a4_insert_eol", "a5_boundary", "a5_enter"):
         for sub in ("all", "own", "public", "eol", "close"):
             o = pr.get(s, {}).get(sub)
@@ -1148,11 +1169,17 @@ def markdown(res: dict[str, Any]) -> str:
     for m in ("teacher", "stock"):
         p = pr.get("t1_trunc_ident", {}).get(f"silence_vs_C_{m}")
         if p:
-            out.append(f"\nt1 vs its C originals, {m}: silent on unfinished / on complete: {_fmt_pair(p)}")
+            out.append(f"\nt1 vs its C originals, {lab[m]}: silent on unfinished / on complete: {_fmt_pair(p)}")
+    for m in ("teacher", "stock"):  # pairs only: E18's page reports these in prose
+        p = pr.get("a5_enter", {}).get(f"silence_enter_vs_eol_{m}")
+        if p and (a, b) != ("teacher", "stock"):
+            e = pr["a5_enter"][f"em_enter_vs_eol_{m}"]
+            out.append(f"\na5_enter vs a5, {lab[m]}: silence after Enter / at line end: {_fmt_pair(p)}; "
+                       f"EM: {_fmt_pair(e)}")
     se = res.get("sessions", {})
     if se:
-        out += ["", "## Sessions (silence % and useful %, teacher / stock, Δ [session-bootstrap CI])", "",
-                "| Group | n (sessions) | silence teacher / stock | Δ [CI] | disc. | useful teacher / stock | Δ [CI] | disc. |",
+        out += ["", f"## Sessions (silence % and useful %, {a} / {b}, Δ [session-bootstrap CI])", "",
+                f"| Group | n (sessions) | silence {a} / {b} | Δ [CI] | disc. | useful {a} / {b} | Δ [CI] | disc. |",
                 "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for g, o in se.items():
             u = o.get("useful_teacher_minus_stock")
@@ -1161,31 +1188,51 @@ def markdown(res: dict[str, Any]) -> str:
     sw = res.get("sweep", {})
     if sw:
         out += ["", "## Stop-rule sweep (k ≥ 3; unwanted on sweep_C, suppression and EM on sweep_own)", "",
-                "| k | " + " | ".join(f"{m} unwanted | {m} suppression | {m} EM" for m in sw) + " |",
+                "| k | " + " | ".join(f"{lab[m]} unwanted | {lab[m]} suppression | {lab[m]} EM" for m in sw) + " |",
                 "| --- |" + " --- | --- | --- |" * len(sw)]
         for j, k in enumerate(SWEEP_K):
             out.append(f"| {k} | " + " | ".join(
                 f"{sw[m]['curve'][j]['unwanted']:.2f} | {sw[m]['curve'][j]['suppression']:.2f} | "
                 f"{sw[m]['curve'][j]['em_strict']:.2f}" for m in sw) + " |")
-        out.append("\n" + "; ".join(f"{m}: k=3 rule fires on {sw[m]['k3_rule_fires_on_text_step']} of "
+        out.append("\n" + "; ".join(f"{lab[m]}: k=3 rule fires on {sw[m]['k3_rule_fires_on_text_step']} of "
                                     f"{sw[m]['text_steps']} text steps" for m in sw))
     hd = res.get("hard", {})
     if hd:
-        out += ["", "## Cursor-only baseline: Hard (baseline wrong) vs Easy (teacher / stock | Δ [CI] | disc.)", "",
-                "| Set | metric | n | Hard n | Hard teacher / stock | Δ [CI] | disc. | Easy n | Easy teacher / stock | Δ [CI] | disc. |",
+        out += ["", f"## Cursor-only baseline: Hard (baseline wrong) vs Easy ({a} / {b} | Δ [CI] | disc.)", "",
+                f"| Set | metric | n | Hard n | Hard {a} / {b} | Δ [CI] | disc. | Easy n | Easy {a} / {b} | Δ [CI] | disc. |",
                 "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for s, o in hd.items():
             out.append(f"| {s} | {o['metric']} | {o['n']} | {o['hard']['n']} | {_fmt_pair(o['hard'])} | "
                        f"{o['easy']['n']} | {_fmt_pair(o['easy'])} |")
     ca = res.get("capture", {})
     if ca:
-        out += ["", f"## Real capture: {ca['n']} distinct main requests; silent teacher {ca['silent_teacher']}%, "
-                    f"stock {ca['silent_stock']}%"]
+        out += ["", f"## Real capture: {ca['n']} distinct main requests; silent {a} {ca['silent_teacher']}%, "
+                    f"{b} {ca['silent_stock']}%"]
     return "\n".join(out) + "\n"
 
 
 def cmd_analyse(args: argparse.Namespace) -> None:
-    res: dict[str, Any] = {}
+    if args.pairs:
+        gpu = {**GPU_NAMES, **dict(kv.split("=", 1) for kv in args.gpu_names.split(",") if kv)}
+        for pair in args.pairs.split(","):
+            a, b = pair.split(":")
+            names = {"teacher": a, "stock": b}
+            res: dict[str, Any] = {"a": a, "b": b, "roles": "tables say teacher for a and stock for b",
+                                   "gpu_names": {a: gpu.get(a), b: gpu.get(b)}}
+            res["probes"] = analyse_probes(names)
+            res["sessions"] = analyse_sessions(names)
+            res["capture"] = analyse_capture(names)
+            res["sweep"] = analyse_sweep(names)
+            if (OUT / "features" / "train.jsonl").exists():
+                res["hard"] = analyse_hard(names, gpu, e18_labels=False)
+            out = OUT / "pairs"
+            out.mkdir(exist_ok=True)
+            md = markdown(res, a, b)
+            (out / f"results-{a}-vs-{b}.json").write_text(json.dumps(res, indent=1) + "\n")
+            (out / f"results-{a}-vs-{b}.md").write_text(md)
+            print(md)
+        return
+    res = {}
     if (OUT / "features" / "eval.jsonl").exists():
         res["step1"] = analyse_step1()
     res["probes"] = analyse_probes()
@@ -1212,9 +1259,16 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--limit", type=int, default=0)
     r.add_argument("--tag", default="")
     r.add_argument("--no-cache", action="store_true", help="sessions: cache_prompt false (determinism check)")
+    r.add_argument("--tree", choices=["upstream", "tercel"], default="upstream",
+                   help="scripts/llama.sh tree to serve with (tercel = the fork, needed for ternary students)")
     f = sub.add_parser("features")
     f.add_argument("--rows", type=int, default=12208)
-    sub.add_parser("analyse")
+    an = sub.add_parser("analyse")
+    an.add_argument("--pairs", default="", help="a:b,...: paired tables of e18 run names a vs b (a in the teacher "
+                    "column, b in the stock column) -> runs/e18/pairs/results-<a>-vs-<b>.{json,md}; default: the E18 "
+                    "page (teacher vs stock) -> runs/e18/results.{json,md}")
+    an.add_argument("--gpu-names", default="", help="name=gpu_run,...: GPU-harness run names for the Hard split "
+                    "(runs/{abstain,ownrepo}/<gpu_run>-full, runs/safim/<gpu_run>); teacher and stock are preset")
     args = ap.parse_args(argv)
     {"build": cmd_build, "run": cmd_run, "features": cmd_features, "analyse": cmd_analyse}[args.cmd](args)
 

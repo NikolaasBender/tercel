@@ -64,8 +64,11 @@ systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=0 --unit tercel-
   >> $L/e18.log 2>&1 || { stamp "FAIL e18 run"; exit 1; }
 stamp "done e18 core set"
 
-E18MD=${E18MD:-}  # path of Distill's paired e18 analyse tables, if available (appended to the verdict)
-W=$(uv run python -W ignore -m tercel.train.teacher_v2_verdict --out $RUN ${E18MD:+--e18-md $E18MD} 2>>$L/verdict.err | tail -1)
+# E18 tables (probes, sessions, cursor-only Hard split) via Distill's pairing; reported, not part of the keep rule
+uv run python -W ignore -m tercel.eval.e18 analyse --pairs teacher_v2:teacher,teacher_v2:stock \
+  --gpu-names teacher_v2=$NAME >> $L/e18-analyse.log 2>&1 || stamp "WARN e18 analyse failed (verdict unaffected)"
+E18MD=runs/e18/pairs/results-teacher_v2-vs-teacher.md
+W=$(uv run python -W ignore -m tercel.train.teacher_v2_verdict --out $RUN --e18-md $E18MD 2>>$L/verdict.err | tail -1)
 [ "$W" = KEEP ] || [ "$W" = REJECT ] || { stamp "FAIL verdict"; exit 1; }
 stamp "verdict: $W"
 if [ "$W" = KEEP ] && [ ! -f $FINAL/SHA256SUMS ]; then
@@ -75,6 +78,13 @@ if [ "$W" = KEEP ] && [ ! -f $FINAL/SHA256SUMS ]; then
   cp $RUN/config.json $FINAL.tmp/train_config.json
   (cd $FINAL.tmp && sha256sum $(ls | sort) > SHA256SUMS && sha256sum -c --quiet SHA256SUMS) || { stamp "FAIL save"; exit 1; }
   mv $FINAL.tmp $FINAL && (cd $FINAL && sha256sum -c --quiet SHA256SUMS) && stamp "saved $FINAL (verified)"
+fi
+if [ "$W" = KEEP ]; then  # E10's Gate 1 pairs the student with its teacher on all SAFIM items (infill)
+  stamp "start full SAFIM infill (kept v2; for E10 Gate 1)"
+  scope tercel-teacher-v2-safim-full uv run python -W ignore -m tercel.eval.safim run --model $NAME --gguf $G \
+    --mode infill --slots 1 --servers 4 --score-workers 16 --note "teacher-v2 full (Teacher, D044; E10 Gate 1)" \
+    >> $L/safim-full.log 2>&1 || { stamp "FAIL full SAFIM infill"; exit 1; }
+  stamp "done full SAFIM infill: $(grep avg_block_control_api $L/safim-full.log | tail -1)"
 fi
 stamp "teacher for E10: $([ "$W" = KEEP ] && echo "$FINAL" || echo "checkpoints/teacher-0.5b-sft (v1; v2 rejected)")"
 stamp "teacher-v2 done"

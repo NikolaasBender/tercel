@@ -18,6 +18,9 @@ from tercel.data.fim import (
     make_l2r,
     sample_abstain_cursor,
     sample_ast_span,
+    sample_block_body,
+    sample_nextline_eol,
+    site_kind,
     _Doc,
 )
 from tercel.data.pack import Shard, ShardWriter, verify_shard
@@ -170,6 +173,54 @@ def test_abstain_cursor_is_in_complete_code():
         ctx = cursor_context(PY[:a], PY[a:])
         assert ctx.prompt.strip(), "line prefix must not be whitespace-only"
         assert ctx.auto_trigger_ok
+
+
+V2 = FimConfig(abstain_rate=0.0, nextline_rate=1.0, nextline_block_share=0.5, ws_abstain_rate=0.5, ws_nextline_rate=0.5, site_meta=True, spm_rate=0.0)
+
+
+def test_nextline_samplers_shapes():
+    """v2 (D043/D044): finished-line cursor + newline-initial next statement(s); header + its body."""
+    rng = random.Random(0)
+    for _ in range(100):
+        a, b, how = sample_nextline_eol(PY, rng, V2)
+        assert how == "nextline_eol" and PY[a:b].startswith("\n") and PY[a - 1] != "\n"
+        line = PY[: a].split("\n")[-1]
+        assert site_kind(line, "") == "eol" and not line.endswith((":", "{"))
+        nxt = PY[b:].lstrip("\n").split("\n")[0]
+        first = PY[a + 1 : b].split("\n")[0]
+        assert len(nxt) - len(nxt.lstrip()) <= len(first) - len(first.lstrip())  # ends at a statement boundary
+        a, b, how = sample_block_body(PY, rng, V2)
+        header = PY[:a].split("\n")[-1]
+        assert how == "nextline_block" and header.endswith(":") and PY[a:b].startswith("\n")
+        ind = len(header) - len(header.lstrip())
+        assert all(len(ln) - len(ln.lstrip()) > ind for ln in PY[a + 1 : b].split("\n") if ln.strip())
+
+
+def test_site_kind_matches_e18_rule():
+    assert site_kind("x = foo()", "") == "eol"
+    assert site_kind("foo(a", ")") == "close"
+    assert site_kind("x = ", "") is None and site_kind("foo(", ")") is None and site_kind("x +", "") is None
+    assert site_kind("", "") is None and site_kind("return x", "y)") is None
+
+
+def test_v2_rows_decode_and_ws_variant(tok):
+    for seed in range(40):
+        ex = make_fim(_file(), [OTHER], tok, random.Random(seed), V2)
+        assert ex.meta["span"].startswith("nextline") and ex.meta["middle_nl"]
+        d = decode_fim(ex.tokens, ex.loss_start, tok)
+        ws = ex.meta["ws_added"]
+        assert d.middle.startswith("\n") and d.ends_with_eos
+        if ws:
+            assert d.prefix[-ws:].strip(" \t") == "" and ex.meta["site"] is None
+        w = d.prefix[: len(d.prefix) - ws] + d.middle + d.suffix
+        if ex.meta["cursor_char"] == 0 or "\n" not in PY[: ex.meta["cursor_char"]]:
+            w = w[1:]
+        assert w == PY + "\n", seed
+
+
+def test_v1_config_has_no_v2_metadata(tok):
+    ex = make_fim(_file(), [OTHER], tok, random.Random(1), FimConfig())
+    assert not {"site", "middle_nl", "ws_added"} & set(ex.meta)
 
 
 def test_l2r_decodes_to_file(tok):

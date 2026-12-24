@@ -36,6 +36,16 @@ Every `ckpt_every_tokens` (and at the end of a run or `--until-tokens` segment, 
   -> exports.jsonl.
 Re-running the same config resumes from <out>/state; a run split into segments equals the uninterrupted run
 (tests/test_distill.py checks this bit for bit).
+
+Schedules (`schedule`): "cosine" (default; E07/E08: warmup, then cosine to min_lr_ratio·lr at total_tokens) or "wsd"
+(E10; Hägele et al. 2024): the same linear warmup, a constant lr, then a (1 − sqrt) decay to min_lr_ratio·lr over the last
+`decay_tokens`.
+
+Cooldown branches (E10): a run with `branch_marks_tokens` ends a segment at each mark (with a checkpoint) and copies its
+state to <out>/marks/step<N>-<M>M/ (+ SHA256SUMS). A branch is a separate run whose `init_state` is such a mark: it
+starts from that state (weights, optimizer, data position, flip-rate codes), must equal the source config except in
+`Config.BRANCH_FREE`, must have the same LR at every step before the mark, and (wsd) starts its decay exactly at the
+mark; so it equals a run of the branch config from scratch, and the source run continues unaffected (tests).
 """
 
 from __future__ import annotations
@@ -48,7 +58,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 import numpy as np
@@ -101,22 +111,56 @@ class Config:
     verify_shards: bool = True
     gguf: bool = True
     gguf_args: list[str] = field(default_factory=lambda: ["--outtype", "tq2_0"])
+    schedule: str = "cosine"  # "cosine" | "wsd" (see the module docstring)
+    decay_tokens: int = 0  # wsd: length of the final (1 − sqrt) decay
+    branch_marks_tokens: list[int] = field(default_factory=list)  # save the state here for cooldown branches
+    init_state: str = ""  # start from another run's mark (a cooldown branch), e.g. runs/e10/main/marks/step15259-250M
 
     # settings that do not change the trajectory (resuming with other values is allowed)
     NOT_TRAJECTORY = ("device", "val_rows", "val_micro_batch", "val_at_start", "verify_shards", "out_dir", "gguf",
-                      "gguf_args")
+                      "gguf_args", "branch_marks_tokens")
+    # fields added after E07: in the fingerprint only when set, so E07/E08 states keep their fingerprints
+    LATE_DEFAULTS = {"schedule": "cosine", "decay_tokens": 0, "init_state": ""}
+    # what a cooldown branch may change relative to the run whose mark it starts from
+    BRANCH_FREE = ("name", "total_tokens", "decay_tokens", "ckpt_every_tokens", "init_state")
 
     @classmethod
     def load(cls, path: str | Path) -> "Config":
         return cls(**tomllib.loads(Path(path).read_text())["run"])
 
     def fingerprint(self) -> str:
-        keep = {k: v for k, v in asdict(self).items() if k not in self.NOT_TRAJECTORY}
+        keep = {k: v for k, v in asdict(self).items() if k not in self.NOT_TRAJECTORY
+                and not (k in self.LATE_DEFAULTS and v == self.LATE_DEFAULTS[k])}
         return hashlib.sha256(json.dumps(keep, sort_keys=True).encode()).hexdigest()
 
     @property
     def rows_per_step(self) -> int:
         return self.micro_batch * self.grad_accum
+
+
+def wsd_decay_start(cfg: Config, total_steps: int, tokens_per_step: int) -> int:
+    """First step of the wsd decay: the last round(decay_tokens / tokens_per_step) steps decay."""
+    return total_steps - round(cfg.decay_tokens / tokens_per_step)
+
+
+def schedule_lr(cfg: Config, step: int, total_steps: int, tokens_per_step: int) -> float:
+    """LR of optimizer step `step` (0-based) in a run of `total_steps`.
+
+    cosine: `finetune.lr_at`, unchanged (E05/E07/E08 reproduce). wsd: the same linear warmup (step 0 gets lr/warmup),
+    then lr until the decay start D, then lo + (lr − lo)·(1 − sqrt((step − D) / (total_steps − D))), lo = min_lr_ratio·lr.
+    The (1 − sqrt) shape is Hägele et al. 2024's best cooldown (beats linear at equal length; 20 % of the run suffices).
+    """
+    if cfg.schedule == "cosine":
+        return lr_at(cfg, step, total_steps)
+    if cfg.schedule != "wsd":
+        raise ValueError(f"unknown schedule {cfg.schedule!r}")
+    if step < cfg.warmup_steps:
+        return cfg.lr * (step + 1) / cfg.warmup_steps
+    start = wsd_decay_start(cfg, total_steps, tokens_per_step)
+    if step < start:
+        return cfg.lr
+    lo = cfg.lr * cfg.min_lr_ratio
+    return lo + (cfg.lr - lo) * (1 - math.sqrt(min(1.0, (step - start) / (total_steps - start))))
 
 
 def resolve(name: str, revision: str, root: Path) -> Path:
@@ -229,8 +273,8 @@ def window_start(b: Batch, window: int, seed: int, step: int, micro: int) -> int
 
 
 class DistillTrainer(Trainer):
-    """`finetune.Trainer` with the student/teacher pair, the BitDistill loss, flip rate and ternary exports; the run
-    loop, LR schedule, data order, validation and state handling are the teacher trainer's."""
+    """`finetune.Trainer` with the student/teacher pair, the BitDistill loss, flip rate, ternary exports, the wsd
+    schedule and cooldown branches; the run loop, data order, validation and state handling are the teacher trainer's."""
 
     def __init__(self, cfg: Config, root: Path = REPO_ROOT) -> None:
         from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
@@ -282,6 +326,13 @@ class DistillTrainer(Trainer):
         self.tokens_per_step = cfg.rows_per_step * self.train_rows.seq_len
         self.total_steps = math.ceil(cfg.total_tokens / self.tokens_per_step)
         self.ckpt_every = max(1, round(cfg.ckpt_every_tokens / self.tokens_per_step))
+        if cfg.schedule == "wsd":
+            start = wsd_decay_start(cfg, self.total_steps, self.tokens_per_step)
+            if not cfg.warmup_steps <= start < self.total_steps:
+                raise SystemExit(f"wsd: decay start {start} must lie in [warmup_steps, total_steps)")
+        self.mark_steps = sorted({math.ceil(m / self.tokens_per_step) for m in cfg.branch_marks_tokens})
+        if any(not 0 < m < self.total_steps for m in self.mark_steps):
+            raise SystemExit(f"branch marks {cfg.branch_marks_tokens} must lie inside the run")
         self.order = RowOrder(len(self.train_rows), cfg.seed)
         self.step = 0
         self._val_rows: ShardRows | None = None
@@ -290,7 +341,79 @@ class DistillTrainer(Trainer):
         if (self.state_dir / "trainer.json").exists():
             self.load_state()
         else:
+            if cfg.init_state:
+                self._start_from(root / cfg.init_state)
             (self.out / "models.json").write_text(json.dumps(self.models, indent=1) + "\n")
+
+    def lr_for(self, step: int) -> float:
+        return schedule_lr(self.cfg, step, self.total_steps, self.tokens_per_step)
+
+    # ---- cooldown branches
+
+    def _start_from(self, d: Path) -> None:
+        """Start a branch from another run's mark `d` (checks in the module docstring)."""
+        verify_sums(d)
+        meta = json.loads((d / "trainer.json").read_text())
+        names = {f.name for f in fields(Config)}
+        src = Config(**{k: v for k, v in meta["config"].items() if k in names})
+        if src.fingerprint() != meta["fingerprint"]:
+            raise SystemExit(f"{d}: trainer.json's config does not match its fingerprint")
+        a, b = asdict(src), asdict(self.cfg)
+        diff = sorted(k for k in b if k not in Config.NOT_TRAJECTORY + Config.BRANCH_FREE and a.get(k) != b[k])
+        if diff:
+            raise SystemExit(f"{d}: the branch config differs from its source in {diff}; only {Config.BRANCH_FREE} "
+                             "may differ")
+        s0, tps = meta["step"], self.tokens_per_step
+        src_total = math.ceil(src.total_tokens / tps)
+        bad = next((s for s in range(s0) if schedule_lr(src, s, src_total, tps) != self.lr_for(s)), None)
+        if bad is not None:
+            raise SystemExit(f"{d}: the branch's LR differs from its source's at step {bad} < {s0}")
+        if self.cfg.schedule == "wsd" and wsd_decay_start(self.cfg, self.total_steps, tps) != s0:
+            raise SystemExit(f"{d}: the branch's decay starts at step "
+                             f"{wsd_decay_start(self.cfg, self.total_steps, tps)}, not at the mark (step {s0})")
+        self.load_state(d, check_fingerprint=False)
+        (self.out / "init_state.json").write_text(json.dumps(
+            {"init_state": str(d.relative_to(self.root)) if d.is_relative_to(self.root) else str(d), "step": s0,
+             "tokens": s0 * tps, "source_fingerprint": meta["fingerprint"],
+             "source_sha256sums_sha256": sha256_file(d / "SHA256SUMS")}, indent=1) + "\n")
+        print(f"branch: starting from {d} at step {s0} ({s0 * tps / 1e6:.1f}M tokens)", flush=True)
+
+    def _save_mark(self) -> None:
+        """Copy the state saved at this step to <out>/marks/step<N>-<M>M/ with SHA256SUMS (idempotent)."""
+        tokens = self.step * self.tokens_per_step
+        dst = self.out / "marks" / f"step{self.step:05d}-{tokens / 1e6:.0f}M"
+        if (dst / "SHA256SUMS").exists():
+            return
+        if json.loads((self.state_dir / "trainer.json").read_text())["step"] != self.step:
+            raise RuntimeError(f"{self.state_dir} is not at step {self.step}")
+        tmp = dst.with_name(dst.name + ".tmp")
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        shutil.copytree(self.state_dir, tmp)
+        src = {p.name: sha256_file(p) for p in sorted(self.state_dir.iterdir())}
+        if {p.name: sha256_file(p) for p in sorted(tmp.iterdir())} != src:
+            shutil.rmtree(tmp)
+            raise RuntimeError(f"{tmp}: copy of {self.state_dir} differs")
+        (tmp / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in src.items()))
+        tmp.rename(dst)
+        print(f"mark: state at step {self.step} ({tokens / 1e6:.1f}M tokens) -> {dst}", flush=True)
+
+    def run(self, until_tokens: int = 0) -> str:
+        """The teacher trainer's run loop; with branch marks, split into segments that end at each mark (with a
+        checkpoint), whose state is then copied by `_save_mark`."""
+        if not self.mark_steps:
+            return super().run(until_tokens)
+        until = self.total_steps if until_tokens <= 0 else min(self.total_steps,
+                                                                math.ceil(until_tokens / self.tokens_per_step))
+        while True:
+            if self.step in self.mark_steps:
+                self._save_mark()  # also completes a copy interrupted by a crash
+            nxt = min([m for m in self.mark_steps if self.step < m <= until] + [until])
+            status = super().run(nxt * self.tokens_per_step)
+            if self.step in self.mark_steps:
+                self._save_mark()
+            if status != "ok" or self.step >= until:
+                return status
 
     # ---- state: flip-rate reference codes and the model hashes ride along
 
@@ -311,7 +434,7 @@ class DistillTrainer(Trainer):
 
     def train_step(self) -> dict:
         cfg = self.cfg
-        lr = lr_at(cfg, self.step, self.total_steps)
+        lr = self.lr_for(self.step)
         for g in self.opt.param_groups:
             g["lr"] = lr
         rows = self.order.take(cfg.rows_per_step)

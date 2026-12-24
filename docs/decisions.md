@@ -619,3 +619,25 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - E10 starts after the rebuild, teacher-v2 and E08 (each GPU job takes the lock in turn).
   - The trainer gains a WSD schedule and branch support.
   - Gate 1 is judged on E10's branches and its 1B end point.
+
+## D045 E10 protocol: WSD (1−√t) decay, branches pause the main run, automatic stop rule, Gate 1 definition
+
+- **Date:** 2026-12-24, about 19:00 EST (Distill's proposal, adopted; [E10 page](experiments/E10-distill-full.md))
+- **Schedule:** 100-step warmup, constant lr 1e-4, then a (1−√t) decay to 0 (Hägele et al. 2024). Cosine stays the trainer default, and E05/E07 configs reproduce exactly (tested).
+- **Branches:**
+  - The main run pauses at 250M and 500M, saves a hash-checked mark, runs a branch that decays over the next 50M or 100M tokens (data points at **300M and 600M**), then resumes.
+  - The final point is **1B**, decayed over its last 200M.
+  - Tests prove a branch equals its config run from scratch, and that the main run resumed after a branch equals an uninterrupted run, bit for bit.
+  - About 49 h of GPU in total.
+- **Evals at each point** (fork `build-cpu`):
+  - fast SAFIM, own-repo (editor) and FIM/L2R val CE;
+  - the E18 core set (C with the Hard/Easy split, a5, a5\_enter);
+  - a 20-prompt parity screen.
+  - **At 1B:** full SAFIM in both modes, Real-FIM, abstain-v2 and the 50-prompt parity gate.
+- **Stop rule (automatic, pre-registered).** Gap = student FIM val CE − teacher FIM val CE.
+  - **At 300M:** stop if fast SAFIM < 2 points **and** gap > 3.0 nats.
+  - **At 600M:** stop if a power law through the 300M and 600M gaps predicts > 0.5 nats at 1B **and** fast SAFIM < 10.
+  - A stop keeps the 500M constant-LR mark for a longer run.
+- **Gate 1:** passes if full-SAFIM infill avg(b,c,a) ≥ teacher − 2.0 points (point estimate). It is judged at 1B, or at a branch whose fast SAFIM is within 2 points of the teacher's (that branch then gets a full SAFIM run).
+- **Expectation, stated before running:** the two-point E07 trend predicts FIM val CE of about 2.7 at 1B (teacher 0.78), which would fail Gate 1. The curve itself is E10's main product.
+- **Launch:** `src/tercel/train/e10.sh` once `runs/teacher/v2/verdict.json` and `data/shards/distill-v2/READY` exist. The teacher choice is frozen in `teacher_choice.json`. The AD layer comes from E08: if an arm beats layer 23 by ≥ 0.1, the configs change before launch.
