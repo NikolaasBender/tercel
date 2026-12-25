@@ -1,6 +1,6 @@
 # Data card: tercel FIM training data (Phase 1)
 
-**Status (2026-12-22, 16:55 EST):** regenerated on the repaired workstation (48 GB, [D023](decisions.md#d023-hardware-cleared-48-gb-without-the-bad-stick-d012-restrictions-lifted)). All 1,164 Stack parquets match their HF LFS sha256 (15 were corrupt from the faulty RAM and were re-downloaded); the eval index was rebuilt twice and matches the pre-fix sha256; the pilot below was built twice, byte-identical; **the full build is running** (see Open issues). Pre-fix pilot numbers are kept in a superseded note. Work logs: [2026-12-22-Data2.md](journal/worklogs/2026-12-22-Data2.md), [2026-12-20-Data.md](journal/worklogs/2026-12-20-Data.md).
+**Status (2026-12-24, 19:30 EST):** v1 full build done and validated (2026-12-23; manifest `34a9c0ee…`). **v2 teacher and distill shards** with the abstain rebalance (D043/D044) were built twice, byte-identical, validated and verified token-exact; manifest `data/shards/manifest-v2.json` `e124ed2a…` (see "v2 (D043/D044)" below). val and warmup stay v1. Work logs: [2026-12-24-Data2.md](journal/worklogs/2026-12-24-Data2.md), [2026-12-22-Data2.md](journal/worklogs/2026-12-22-Data2.md), [2026-12-20-Data.md](journal/worklogs/2026-12-20-Data.md).
 
 ## Sources and licenses
 
@@ -104,6 +104,46 @@ The build ran as 128 buckets with 4 workers inside `systemd-run --user --scope -
   - 300/300 sampled examples per split decode to a window of their source file, and 300/300 pass the git-blob sha1 check;
   - every FIM example ends with the end token, and every abstain example has an empty middle.
 - **"Failed"** counts examples whose FIM transform found no valid span after 4 attempts or didn't fit the sequence; they are skipped, not truncated.
+
+## v2 (D043/D044): abstain rebalance, teacher-v2 and distill-v2
+
+`configs/data-v2.toml` (sha `68608a6b…`), built 2026-12-24 18:41–18:57 EST on CPU cores 8–15 in a 16 GiB memory-capped scope (peak 7.2 GiB PSS, 7 workers), tercel `2d2dc7e-dirty`, data code sha256 `c63f6273…` (`code_sha256` in `report-v2.json`; `src/` is not tracked in git). Work log: [journal/worklogs/2026-12-24-Data2.md](journal/worklogs/2026-12-24-Data2.md).
+
+**What changed, and why.** E18 found that v1 never pairs a cursor at the end of a finished line with a newline-initial answer (15 of 769 real completions at line-end SITE positions), so the teacher learnt to wait for Enter there; and that a trailing space alone moves its silence (+10 points unwanted). v2 changes only the FIM span mix:
+
+- **Next-line rows** (non-abstain, 3.9% of FIM rows) at abstain-shaped cursors, newline-initial with real indentation:
+  - `nextline_eol`: cursor at the end of a finished non-blank line (SITE "eol"); middle = the following whole statement(s), up to a statement boundary, with code after it (Real-FIM-style insertion);
+  - `nextline_block`: cursor right after a block header (`:` / `{`) whose body was removed; middle = the body.
+- **More abstain rows** (12.0% of FIM rows, v1 7.0%; line-end share 0.54, v1 0.70): needed for 50/50 before closers, where v1 had only 28% abstain.
+- **Trailing-whitespace variants** (2.5% of FIM rows): a space (80%), two spaces or a tab inserted before the cursor on abstain rows (10% of them) and next-line rows (33%), so both labels get about as many.
+- **Unchanged:** the scan (same source files, repos, splits, filters, decontamination, CP exclusion), token budgets, language mix, PSM/SPM 5%, ring of 0–8 chunks, `/infill` formatting. val and warmup stay v1. The v1 shards are untouched, and the v2 code rebuilds v1 bucket 0 bit for bit.
+
+| Split | Dir | REAL tokens | LOSS tokens | Seqs | Examples (psm / spm / l2r) | Pad | Failed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| teacher | `data/shards/teacher-v2` | 501,291,646 | 36,818,947 (v1 37,935,138) | 124,730 | 275,876 / 14,456 / 32,369 | 1.9% | 65 |
+| distill | `data/shards/distill-v2` | 1,001,343,640 | 73,264,436 (v1 74,767,392) | 248,529 | 548,271 / 28,809 / 64,037 | 1.6% | 167 |
+
+Language mix within 0.1 point of D010 in both splits. Example length (all rows) mean 1,553 / 1,562 tokens (v1 1,552 / 1,562), p50 1,488 / 1,504, p90 2,871 / 2,876; middle mean 33 tokens (v1 36).
+
+**SITE balance** (E18's rule, recorded per row; teacher / distill; v1 figures from E18's training view):
+
+| Position | rows | abstain share | real completions starting with a newline | v1 |
+| --- | --- | --- | --- | --- |
+| line end (SITE eol) | 27,788 / 55,819 | 50.5% / 50.1% | 6,576 of 13,754 / 13,305 of 27,840 | 59% abstain; 15 of 769 newline-initial |
+| before closers (SITE close) | 22,827 / 45,299 | 50.9% / 50.9% | 1,499 / 2,759 | 28% abstain |
+| trailing whitespace before the cursor | 7,228 / 14,373 | 48.7% / 48.0% | | none |
+
+Spans (teacher / distill): ast_single 85,502 / 169,655; ast_aligned 82,015 / 162,406; random 76,923 / 153,395; abstain_line_end 18,871 / 37,801; abstain_closing 15,819 / 31,253; nextline_eol 8,475 / 17,296; nextline_block 2,727 / 5,274.
+
+**Manifest:** `data/shards/manifest-v2.json`, sha256 **`e124ed2aa4c6211b7fab50a78c2e513a46ce1b67149c62ac41c0ea58ecc326ae`** (stems `teacher-v2/b000-00000` …; provenance is `code_sha256` + `config_sha256`, no date or git rev, so rebuilds compare byte for byte). Report, validation and spot checks: `data/shards/{report,validate,validate-v2rows}-v2.json`, `spotcheck{,-v2rows}-v2.md`. Trainers wait for `data/shards/{teacher,distill}-v2/READY`, written only after every check below passes.
+
+**Checks** (all passed; `runs/data/v2/build_v2.log`):
+- **Built twice:** A (`data/shards`, 18:41–18:57) and B (`data/work/v2-b`, 18:58–19:14), same code and config: all 512 + 512 shard files, the 128 bucket stats and `manifest-v2.json` byte-identical. An earlier build from the same generation code (try 1, before the manifest-provenance change) also gave the same 256 shard sha256s.
+- **v1 unchanged:** with the v2 code, `configs/data.toml` rebuilds v1 bucket 0 of all four splits bit for bit.
+- **Validation, 300 random rows per split:** 128/128 shards sha256-verified; 300/300 windows in their source files and 300/300 blob sha1; every FIM row ends with the end token; abstain middles empty.
+- **Validation of the new rows, 300 per split drawn only from next-line and trailing-whitespace rows:** 300/300 windows in the originals once the inserted whitespace is removed; 145 / 152 whitespace rows insert only whitespace; 224 / 225 next-line middles are newline-initial.
+- **verify_infill on v2-shaped cursors** (CPU build, llama.cpp `6a72ead8`, `--n-v2 150 --seed 2`, fim-preset and spm servers): **300/300 token-exact**. Each server saw 50 next-line, 50 block-body and 50 abstain cursors, 91 of them with trailing whitespace (`runs/data/v2/verify_infill_v2/`).
+- **Tests,** twice after the final code: 35 passed, 1 skipped.
 
 ## Pilot results (`configs/data-pilot.toml`, 2026-12-22 15:08–15:15 EST, tercel `156318f-dirty`, workstation after the RAM fix)
 

@@ -47,3 +47,16 @@ Append-only. Times EST. Task from Main: decide whether the E05 teacher's abstain
 - `e18 analyse` (03:12) also wrote `runs/e18/cursor_baseline.json` and the Hard/Easy table. abstain-v2 Hard (411): teacher 0.0% vs stock 16.8% unwanted. SAFIM Hard (208): suppression 8.2 vs 1.0.
 - The E18 page has interim results and takeaways. Still queued at 03:15: b3 (teacher running), b2, a5_boundary, sweep_C, sweep_own, t2, a4, capture, sessions. ETA ~14:00–15:00 EST.
 - Resume if the queue dies: `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 scripts/e18_run_all.sh >> runs/e18/queue.log 2>&1`. Finished sets are skipped, and partial sets resume. Then `uv run python -m tercel.eval.e18 analyse` → `runs/e18/results.md` and `figures/E18-stoprule-sweep.png`.
+
+## 05:20–15:05 Amendment 2, queue end, final tables
+- Amendment 2 (Main, 05:25, before stock a5 output existed): `a5_enter` = the a5 sites after Enter with VS Code-style auto-indent (matches the real indentation on 199/200). Queue restarted with a5_enter right after a5; finished sets were skipped.
+- Bonus ratio → `runs/e18/trigger_ratio.txt` (too weak to weight the cost).
+- Queue ended 14:59:47. `e18 analyse` at 15:05 → `runs/e18/results.{json,md}`, `figures/E18-stoprule-sweep.png`, `runs/e18/cursor_baseline.json`.
+- Key numbers:
+  - a5 silent teacher 99.0 / stock 32.0; a5_enter 4.0 / 5.5, useful 67.0 / 49.0.
+  - a4 98.5 / 31.5.
+  - t2 suppression 10.3 / 2.5, EM 37.6 / 21.9.
+  - b2 and b3: teacher 0.0 change; stock −6.0 and +7.7.
+  - Sweep: stock floor 12.7% unwanted at 9.0% suppression; teacher 0.33% at 6.0%.
+  - Sessions: DONE 100 / 55.6, MATCH-ANY silence +3.8, ALL useful +3.1 [+1.1, +5.2], CLOSED-EOL useful 4.2 / 41.7.
+- Verdict by the fixed rule: mixed (t1 +6.9 and b1 +10.0 fail the "real" bar; neither reaches the "artifact" bar). Main wrote the Takeaways and verdict section concurrently. I filled in the Step 2 final tables only, to avoid overwriting it.

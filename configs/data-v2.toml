@@ -1,0 +1,135 @@
+# v2 FIM data (D043/D044): the teacher and distill splits rebuilt with the abstain rebalance, next to v1.
+# Same scan (data/work/full: source files, repo selection, splits, filters, decontamination, CP exclusion),
+# same token budgets, ring, PSM/SPM mix and /infill format as configs/data.toml. Only [fim.default]'s v2
+# keys and [output] differ. val (and warmup) stay v1. Stages (the scan is reused, not rerun):
+#   uv run python -m tercel.data.build build    --config configs/data-v2.toml --workers 6
+#   uv run python -m tercel.data.build report   --config configs/data-v2.toml
+#   uv run python -m tercel.data.build validate --config configs/data-v2.toml
+#   uv run python -m tercel.data.build validate --config configs/data-v2.toml --validate-rows v2
+
+seed = 0
+work = "data/work/full"
+out = "data/shards"
+
+[tokenizer]
+name = "Qwen/Qwen2.5-Coder-0.5B"
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+
+[source]
+dataset = "bigcode/the-stack-dedup"
+revision = "17cad72c886a2858e08d4c349a00d6466f54df63"
+root = "data/raw/the-stack-dedup"
+languages = ["python", "typescript", "cpp", "java", "javascript", "c-sharp", "c", "go", "rust", "shell"]
+shards = "all"
+
+# D010 token shares (of REAL tokens per split, by the current file's language)
+[mix]
+python = 0.40
+typescript = 0.12
+cpp = 0.12
+java = 0.10
+javascript = 0.08
+c-sharp = 0.05
+c = 0.04
+go = 0.03
+rust = 0.03
+shell = 0.03
+
+# REAL tokens per split; repos are assigned to splits in these proportions
+[splits]
+val = 10_000_000
+teacher = 500_000_000
+distill = 1_000_000_000
+warmup = 2_000_000_000
+
+# fraction of repos (by stable hash of the repo name) that become candidates, per language.
+# One value for every language, so a selected repo brings all its files as extra-context sources;
+# the per-split language quotas set the mix. 0.16 = 1.5x the python files needed, estimated from the
+# pilot (1,171 tokens per python example; 20,503 kept python files per shard at 0.25), the language
+# that needs the largest fraction. Estimate; the pilot had shard 0 only.
+[select]
+n_buckets = 128
+python = 0.16
+typescript = 0.16
+cpp = 0.16
+java = 0.16
+javascript = 0.16
+c-sharp = 0.16
+c = 0.16
+go = 0.16
+rust = 0.16
+shell = 0.16
+
+[filters]
+count_all_content_filters = true
+
+[filters.quality]
+max_avg_line_length = 100.0
+max_max_line_length = 1000
+min_alphanum_fraction = 0.25
+max_bytes = 200_000
+min_lines = 5
+
+[exclude]
+owners = ["NikolaasBender"]
+# Nick's local repos (evals/manifests/ownrepo-files.json) and their GitHub names, any owner
+own_repo_basenames = ["quillwort", "yolo_amass", "fairings", "image-autocorrect", "race_simulator", "noah-fast", "MRP_mongoose", "openova", "seagul_one", "tool_detector", "Tool-Detector"]
+
+[decon]
+safim_dir = "data/decon/safim"
+realfim_dir = "data/real_fim_eval"
+ownrepo_manifest = "evals/manifests/ownrepo-files.json"
+projects_dir = "~/projects"
+index = "data/decon/evalindex-n13"
+n = 13
+max_df = 10
+threshold = 0.5
+report_thresholds = [0.1, 0.2, 0.3, 0.5, 0.8]
+
+# llama.vscode settings the examples mimic: the tercel preset keeps 8 ring chunks (D021; extension default 16),
+# which fits a real editor prompt into seq_len 4096 except for the largest chunks (dropped whole, counted in the report)
+[vscode]
+ring_n_chunks = 8
+
+# llama-server flags the examples are rendered for (llama.vscode --fim-qwen-*-default preset)
+[server]
+n_batch = 1024
+n_ctx = 32768
+n_predict = -1
+
+[pack]
+seq_len = 4096
+seqs_per_shard = 12288
+
+[fim.default]
+fim_rate = 0.9
+# v2: 0.07 -> 0.12, and line-end share 0.7 -> 0.54, so that abstain is ~50% at SITE positions of both
+# kinds (line end, before closers) together with the next-line rows below (tuned on bucket 0 with
+# runs/data/v2/sample_mix.py; v1 had 60% at line ends and 28% before closers)
+abstain_rate = 0.12
+random_span_rate = 0.3
+single_node_share = 0.5
+spm_rate = 0.05
+max_middle_bytes = 1024
+max_middle_tokens = 256
+p_no_chunks = 0.10
+p_few_chunks = 0.30
+p_same_file_chunk = 0.35
+abstain_line_end_share = 0.54
+# v2 (D043/D044): real completions at abstain-shaped cursors, newline-initial: the next statement(s)
+# after a finished line, or a block body after its header (`:` / `{`)
+nextline_rate = 0.045
+nextline_block_share = 0.3
+# trailing whitespace before the cursor on both labels, about equal row counts (E18 b1)
+ws_abstain_rate = 0.10
+ws_nextline_rate = 0.33
+site_meta = true
+
+[fim.warmup]
+fim_rate = 0.5
+
+# v2 outputs: data/shards/teacher-v2, data/shards/distill-v2, data/shards/{manifest,report,validate}-v2.json
+[output]
+splits = ["teacher", "distill"]
+split_dirs = { teacher = "teacher-v2", distill = "distill-v2" }
+tag = "-v2"
