@@ -641,3 +641,23 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Gate 1:** passes if full-SAFIM infill avg(b,c,a) ≥ teacher − 2.0 points (point estimate). It is judged at 1B, or at a branch whose fast SAFIM is within 2 points of the teacher's (that branch then gets a full SAFIM run).
 - **Expectation, stated before running:** the two-point E07 trend predicts FIM val CE of about 2.7 at 1B (teacher 0.78), which would fail Gate 1. The curve itself is E10's main product.
 - **Launch:** `src/tercel/train/e10.sh` once `runs/teacher/v2/verdict.json` and `data/shards/distill-v2/READY` exist. The teacher choice is frozen in `teacher_choice.json`. The AD layer comes from E08: if an arm beats layer 23 by ≥ 0.1, the configs change before launch.
+
+## D046 v2 FIM data mix (manifest `e124ed2a…`); manifests stamp a data-code hash; the data code is now tracked
+
+- **Date:** 2026-12-24, about 20:00 EST ([data.md § v2](data.md))
+- **v2 mix** (teacher-v2: 501.3M REAL tokens; distill-v2: 1.001B):
+  - **Abstain rows** are 12.0% of FIM rows (v1: 7.0%). Needed so the spot just before a closing bracket also reaches 50/50 (v1: 28% abstain there).
+  - **New next-line rows** are 3.9% of FIM rows: a finished-line-end cursor with the real next statements (17,296 in distill), or a block-header cursor with its body (5,274).
+  - **Trailing-whitespace variants** are 2.5% of FIM rows.
+  - **Abstain share by cursor position:** 50.1% at finished line ends (v1 59%, almost no newline-initial answers); 50.9% before closers; 48% after trailing whitespace.
+  - **Unchanged from v1:** PSM/SPM, rings 0–8, `/infill` format, sources, splits, decontamination, Codeforces exclusion. The val split stays v1.
+- **Checks:**
+  - build A and B byte-identical, and the new code rebuilds v1 bucket 0 bit for bit;
+  - validation 300/300 per split, plus 300/300 on the new rows only;
+  - `verify_infill` 300/300 token-exact on v2-shaped cursors.
+- **Provenance:**
+  - **Manifests:** they now stamp a hash of the data code and config instead of the git commit; the commit stays in the report.
+  - **Bug found:** the unanchored `data/` in `.gitignore` had hidden `src/tercel/data/` (the whole data pipeline) from git since Phase 1. It is now anchored (`/data/`, `/runs/`, `/checkpoints/`) and the code is committed (`754e997e`). The v1 shards' code is the committed code with the v2 options off, which the v1 bit-for-bit rebuild proves.
+- **Consequences:**
+  - With more abstain rows overall, teacher-v2's checks must watch for extra silence elsewhere (own-repo suppression, sessions NOT-DONE/MATCH-ANY).
+  - The paper's data section describes both mixes.
