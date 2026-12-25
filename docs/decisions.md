@@ -661,3 +661,22 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Consequences:**
   - With more abstain rows overall, teacher-v2's checks must watch for extra silence elsewhere (own-repo suppression, sessions NOT-DONE/MATCH-ANY).
   - The paper's data section describes both mixes.
+
+## D047 teacher-v2 rejected; E10 runs teacher-v1 on distill-v2 (the D044 fallback); why 50/50 couldn't work
+
+- **Date:** 2026-12-25, 03:40 EST ([E19](experiments/E19-teacher-v2.md), `runs/teacher/v2/verdict.md`)
+- **Verdict (D044 rule): REJECT.**
+  - **SAFIM:** fast SAFIM v2 − v1 = −1.53 [−3.26, +0.19] (not a D039 loss).
+  - **Line ends:** CLOSED-EOL useful is **unchanged** at 4.2 vs 4.2; LINE-END +4.1 [+0.0, +9.5].
+  - **Finished code:** DONE silence is still 100%.
+  - **Costs:** MID-IDENT useful −4.2 [−5.8, −2.9]; all sessions −1.6 [−2.9, −0.6].
+  - **Boundary probe:** a5 silent 191/200 vs 198/200 for v1.
+  - The rebalance barely moved end-of-line behaviour.
+- **Why, a new finding:** llama.cpp's infill sampler (`src/llama-sampler.cpp`, line 4107) returns EOG when `3 · p_eog · n > p_txt`, where n is the number of surviving candidates (tens, after top-k). So silence wins once p(EOG) exceeds roughly 1% of the text mass, not 50%.
+  - Training to 50/50 at a cursor class gives p(EOG) ≈ 0.5 there, which is far above the threshold, so the model stays silent.
+  - The same asymmetry explains why stock sits at near-zero first-token EOG and why the teacher's silence is so complete.
+  - Getting suggestions at a position class needs an abstain share there well under that threshold, or a different stop rule.
+- **Decision:**
+  - E10 uses **teacher-v1 on `distill-v2`**, exactly as D044's pre-registered fallback says. Launched at 03:39:54 EST (`runs/e10-tv1`).
+  - Switching to the v1 shards was considered: v2's intended effect failed and it cost MID-IDENT on the teacher. It was rejected so as not to deviate from the pre-registered rule while Nick is away. The difference is small next to the Gate 1 question.
+- **Proposed for later (Nick):** a v3 abstain design that is aware of the decision rule. Either set the abstain share at ambiguous cursor classes by the sampler's threshold, or change the editor-side stop factor. Measure both with E18's sessions.

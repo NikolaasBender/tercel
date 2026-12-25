@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> None:
         "done_silence_v2": done_sil, "done_silence_ok": done_ok,
         "sessions_v2_vs_v1": s_v1, "sessions_v2_vs_stock": s_st, "compare_rows": cmp["rows"],
     }
-    (a.out / "verdict.json").write_text(json.dumps(verdict, indent=1) + "\n")
+    (a.out / "verdict.json").write_text(json.dumps(verdict, indent=1, default=lambda o: o.item()) + "\n")
 
     f = lambda p: f"{p['a']:.1f} / {p['b']:.1f} | {p['delta']:+.1f} [{p['ci95'][0]:+.1f}, {p['ci95'][1]:+.1f}]"
     md = [f"# teacher-v2 verdict (D044): **{verdict['verdict']}**", "",
