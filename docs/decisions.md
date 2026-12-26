@@ -680,3 +680,19 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - E10 uses **teacher-v1 on `distill-v2`**, exactly as D044's pre-registered fallback says. Launched at 03:39:54 EST (`runs/e10-tv1`).
   - Switching to the v1 shards was considered: v2's intended effect failed and it cost MID-IDENT on the teacher. It was rejected so as not to deviate from the pre-registered rule while Nick is away. The difference is small next to the Gate 1 question.
 - **Proposed for later (Nick):** a v3 abstain design that is aware of the decision rule. Either set the abstain share at ambiguous cursor classes by the sampler's threshold, or change the editor-side stop factor. Measure both with E18's sessions.
+
+## D048 E10 stopped at 600M by the pre-registered rule; Gate 1 fails on this recipe; main resumed to 1B to measure the curve only
+
+- **Date:** 2026-12-26, 09:03 EST (`runs/e10-tv1/evals/stop-600M.json`)
+- **Rule R2 fired:**
+  - Decayed FIM val CE: 300M 2.644, 600M 2.491; teacher 0.778.
+  - Fast SAFIM: 2.73 and 4.40.
+  - Predicted 1B gap 1.61 > 0.5; SAFIM < 10.
+  - **Gate 1 fails for the E10 recipe at the 1B budget.**
+- **Nick (asked at 08:30):** he leans toward scale experiments, but first wants to know what the literature says about this problem and what can be lifted from others. Cloud spend is $0 without asking. Draft the Templar and Lambda grant applications.
+- **Parent decision:** resume `runs/e10-tv1/main` from step 32912 (539M) to its planned end (1B, with its own WSD decay), run unchanged from 09:15 EST.
+  - The STOP marker is kept as `main/STOP.fired-600M`.
+  - This is **a curve measurement, not a Gate 1 attempt**. The 1B decayed point is a third point for the token-scaling fit that sizes any scale-up, and the 3090 would otherwise sit idle.
+  - It's preemptible: if the literature review yields a recipe change worth testing, the parent stops it (resumable).
+  - 1B evals run by hand afterwards, with the driver's `eval_point` steps. The driver can't be re-run, because its 600M stop check would fire again.
+- **Literature review commissioned:** `docs/literature/ternary-convergence.md` (token budgets, convergence tricks) and `docs/literature/distill-efficiency.md` (loss design, on-policy distillation, repetition).
