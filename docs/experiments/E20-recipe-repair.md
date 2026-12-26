@@ -53,6 +53,6 @@ Amended 2026-12-26 before LR and LC ran. Distill's first LR config used one mean
 | Arm | FIM val CE @50M | L2R | Δ vs 4.544 | step tok/s | notes |
 | --- | --- | --- | --- | --- | --- |
 | T1 | 4.468 | 4.441 | −0.076 | 6.5k → 3.7k (CPU contention from E21 late in the run) | Below the 0.1 bar, so **not a win by rule**. The ≤ 4.44 prediction missed. At 25M: 5.136 vs 5.194 |
-| LR | | | | | |
+| LR | 3.465 | 3.391 | −1.079 (**−1.003 vs T1**) | about 4.9–5.2k (+25% step time vs T1's 6.5k start) | **Win**: beats T1 by 1.0, five times the predicted ≥ 0.2. At 25M: 4.538, already level with the control's 50M value |
 | LC | | | | | |
 | SI | | | | | |
