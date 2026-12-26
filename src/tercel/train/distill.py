@@ -64,8 +64,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tercel.student.losses import DistillConfig, QKVCapture, attention_relation_loss, fused_ce_kl, relation_heads
-from tercel.train.data import IGNORE, Batch, RowOrder, ShardRows, stack_rows
+from tercel.data.fim import REAL
+from tercel.student.losses import (DistillConfig, QKVCapture, attention_relation_loss, fused_ce_kl,
+                                   fused_weighted_ce_kl, relation_heads)
+from tercel.train.data import IGNORE, Batch, RowOrder, ShardRows, row_arrays, stack_rows
 from tercel.train.finetune import REPO_ROOT, Trainer, lr_at, sha256_file
 from tercel.train.gguf import verify_sums
 
@@ -115,14 +117,30 @@ class Config:
     decay_tokens: int = 0  # wsd: length of the final (1 − sqrt) decay
     branch_marks_tokens: list[int] = field(default_factory=list)  # save the state here for cooldown branches
     init_state: str = ""  # start from another run's mark (a cooldown branch), e.g. runs/e10/main/marks/step15259-250M
+    # E20 (D049): which positions get the logit distillation term. "loss" (default): the LOSS targets, as CE.
+    # "real": every REAL next-token position of each example (`data.real_labels`); LD is then a mean over those.
+    ld_positions: str = "loss"
+    # E20/D041 arm C: context positions (REAL but not LOSS) also get CE, and LD when ld_positions = "loss", at this
+    # weight; middle and context terms are each normalised by their own counts. 0 = off.
+    ctx_weight: float = 0.0
+    # SubLN weight at surgery: "one" (default) or "calibrated" = per layer, the mean per-token RMS of the FP input it
+    # normalises, measured on `subln_calib_rows` seeded train rows (ternary-convergence.md M3).
+    subln_init: str = "one"
+    subln_calib_rows: int = 8
 
     # settings that do not change the trajectory (resuming with other values is allowed)
     NOT_TRAJECTORY = ("device", "val_rows", "val_micro_batch", "val_at_start", "verify_shards", "out_dir", "gguf",
                       "gguf_args", "branch_marks_tokens")
     # fields added after E07: in the fingerprint only when set, so E07/E08 states keep their fingerprints
-    LATE_DEFAULTS = {"schedule": "cosine", "decay_tokens": 0, "init_state": ""}
+    LATE_DEFAULTS = {"schedule": "cosine", "decay_tokens": 0, "init_state": "", "ld_positions": "loss",
+                     "ctx_weight": 0.0, "subln_init": "one", "subln_calib_rows": 8}
     # what a cooldown branch may change relative to the run whose mark it starts from
     BRANCH_FREE = ("name", "total_tokens", "decay_tokens", "ckpt_every_tokens", "init_state")
+
+    @property
+    def dense(self) -> bool:
+        """True when CE/LD cover more than the LOSS targets (the per-position weighted loss path)."""
+        return self.ld_positions == "real" or self.ctx_weight > 0
 
     @classmethod
     def load(cls, path: str | Path) -> "Config":
@@ -225,10 +243,13 @@ class DistillObjective:
             self.t_cap = QKVCapture(teacher, self.layer)
             self.heads = relation_heads(student.config, cfg.ad_split_heads)
 
-    def __call__(self, ids, pos, labels, window_start: int = 0):
+    def __call__(self, ids, pos, labels, window_start: int = 0, weights=None):
+        """Default: CE + lam·LD as means over the LOSS targets `labels`. With `weights` = (ce_w, kl_w) [B,T]
+        (normalisation included), `labels` are the REAL-position labels and the head runs on every position with a
+        non-zero weight (`fused_weighted_ce_kl`); stats then carry per-position "ce_pos"/"kl_pos" and "sel"."""
         cfg = self.cfg
         win = (window_start, min(window_start + cfg.ad_window, ids.shape[1]))
-        sel = labels != IGNORE
+        sel = labels != IGNORE if weights is None else (weights[0] > 0) | (weights[1] > 0)
         h_t = t_states = None
         if self.teacher is not None:
             with torch.no_grad():
@@ -242,9 +263,15 @@ class DistillObjective:
         h_s = hidden(self.student, ids, pos)
         s_states = self.s_cap.stop() if self.use_ad else None
         stats: dict = {}
-        main = fused_ce_kl(h_s[sel], self.student.lm_head.weight, labels[sel], h_t,
-                           None if self.teacher is None else self.teacher.lm_head.weight,
-                           lam=cfg.lam, tau=cfg.tau, chunk=cfg.chunk, stats=stats)
+        w_t = None if self.teacher is None else self.teacher.lm_head.weight
+        if weights is None:
+            main = fused_ce_kl(h_s[sel], self.student.lm_head.weight, labels[sel], h_t, w_t,
+                               lam=cfg.lam, tau=cfg.tau, chunk=cfg.chunk, stats=stats)
+        else:
+            main = fused_weighted_ce_kl(h_s[sel], self.student.lm_head.weight, labels[sel], weights[0][sel],
+                                        weights[1][sel], h_t, w_t, lam=cfg.lam, tau=cfg.tau, chunk=cfg.chunk,
+                                        stats=stats)
+            stats["sel"] = sel
         ad = None
         if self.use_ad:
             ad = attention_relation_loss(s_states, t_states, self.heads, cfg.ad_normalize, cfg.ad_temperature)
@@ -280,6 +307,7 @@ class DistillTrainer(Trainer):
         from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
         from tercel.student import FlipRateTracker, enable_gradient_checkpointing, surgery
+        from tercel.student.surgery import set_subln_scales
 
         self.cfg, self.root = cfg, root
         self.out = root / cfg.out_dir
@@ -300,8 +328,20 @@ class DistillTrainer(Trainer):
         self.models = {"student_init": model_record(self.base, root),
                        "teacher": model_record(self.teacher_dir, root) if self.teacher_dir else None}
 
+        if (cfg.ld_positions not in ("loss", "real") or cfg.subln_init not in ("one", "calibrated")
+                or cfg.ctx_weight < 0):
+            raise SystemExit(f"bad ld_positions {cfg.ld_positions!r}, subln_init {cfg.subln_init!r} or ctx_weight "
+                             f"{cfg.ctx_weight}")
+        self.train_rows = ShardRows(root / cfg.train_split, verify=cfg.verify_shards)
         student = Qwen2ForCausalLM.from_pretrained(self.base, dtype=torch.float32, attn_implementation=cfg.attn)
+        scales = None
+        fresh = not cfg.init_state and not (self.out / "state" / "trainer.json").exists()
+        if cfg.subln_init == "calibrated" and fresh:
+            student.to(self.dev)  # a resumed run or a branch gets its SubLN weights from the saved state instead
+            scales = self._calibrate_subln(student)
         surgery(student)
+        if scales is not None:
+            set_subln_scales(student, scales["attn"], scales["mlp"])
         student.config.use_cache = False
         student.to(self.dev).train()
         if cfg.grad_ckpt:
@@ -322,7 +362,6 @@ class DistillTrainer(Trainer):
         self.params = [p for p in student.parameters() if p.requires_grad]
         self.opt = torch.optim.AdamW(self.params, lr=cfg.lr, betas=tuple(cfg.betas), eps=cfg.eps,
                                      weight_decay=cfg.weight_decay, fused=True)
-        self.train_rows = ShardRows(root / cfg.train_split, verify=cfg.verify_shards)
         self.tokens_per_step = cfg.rows_per_step * self.train_rows.seq_len
         self.total_steps = math.ceil(cfg.total_tokens / self.tokens_per_step)
         self.ckpt_every = max(1, round(cfg.ckpt_every_tokens / self.tokens_per_step))
@@ -440,6 +479,21 @@ class DistillTrainer(Trainer):
         rows = self.order.take(cfg.rows_per_step)
         batches = [stack_rows([self.train_rows.row(k) for k in rows[i : i + cfg.micro_batch]])
                    for i in range(0, len(rows), cfg.micro_batch)]
+        losses = self._dense_losses(batches) if cfg.dense else self._loss_target_losses(batches)
+        gnorm = torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
+        self.opt.step()
+        self.opt.zero_grad(set_to_none=True)
+        self.step += 1
+        rec = {"step": self.step, "tokens": self.step * self.tokens_per_step, "lr": lr, **losses,
+               "grad_norm": float(gnorm)}
+        if self.flips is not None and self.step % cfg.flip_every == 0:
+            rec["flip_rate"] = self.flips.update()["flip_rate"]
+        return rec
+
+    def _loss_target_losses(self, batches: list[Batch]) -> dict:
+        """Forward/backward of one step, CE + LD on the LOSS targets (E07–E10): each micro-batch's mean weighted by
+        its share of the step's targets; AD averaged over micro-batches."""
+        cfg = self.cfg
         n_total = sum(b.n_targets() for b in batches)
         n_used = sum(1 for b in batches if b.n_targets())
         ce = ld = ad_sum = 0.0
@@ -460,18 +514,79 @@ class DistillTrainer(Trainer):
             loss.backward()
             ce += float(stats["ce"]) * n
             ld += float(stats["ld"]) * n
-        gnorm = torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
-        self.opt.step()
-        self.opt.zero_grad(set_to_none=True)
-        self.step += 1
         ce, ld, ad_mean = ce / max(1, n_total), ld / max(1, n_total), ad_sum / max(1, n_used)
         lam = cfg.lam if self.teacher is not None else 0.0
         gamma = cfg.gamma if self.objective.use_ad else 0.0
-        rec = {"step": self.step, "tokens": self.step * self.tokens_per_step, "lr": lr,
-               "loss": ce + lam * ld + gamma * ad_mean, "ce": ce, "ld": ld, "ad": ad_mean, "n_targets": n_total,
-               "grad_norm": float(gnorm)}
-        if self.flips is not None and self.step % cfg.flip_every == 0:
-            rec["flip_rate"] = self.flips.update()["flip_rate"]
+        return {"loss": ce + lam * ld + gamma * ad_mean, "ce": ce, "ld": ld, "ad": ad_mean, "n_targets": n_total}
+
+    def _dense_losses(self, batches: list[Batch]) -> dict:
+        """Forward/backward of one step with `Config.dense`: the head runs on every REAL next-token position with a
+        non-zero weight. Middle = LOSS targets, context = REAL positions that are not LOSS targets.
+            CE = CE_mid + ctx_weight·CE_ctx
+            LD = LD over all REAL positions (ld_positions = "real")  or  LD_mid + ctx_weight·LD_ctx ("loss")
+        each term a mean over the step's own positions. Logged "ce"/"ld" stay the LOSS-target means (comparable with
+        E07–E10); "ce_ctx", "ld_ctx", "ld_real" cover the rest."""
+        cfg = self.cfg
+        mids = [b.labels != IGNORE for b in batches]
+        reals = [b.real_labels != IGNORE for b in batches]
+        n_mid = sum(int(m.sum()) for m in mids)
+        n_real = sum(int(r.sum()) for r in reals)
+        n_ctx = n_real - n_mid
+        used = [i for i, r in enumerate(reals) if bool(r.any())]
+        s = dict.fromkeys(("loss", "ce_mid", "ce_ctx", "ld_mid", "ld_ctx", "ad"), 0.0)
+        for i in used:
+            b, mid, real = batches[i], mids[i], reals[i]
+            ctx = real & ~mid
+            per_mid = mid.float() / max(1, n_mid) + cfg.ctx_weight * ctx.float() / max(1, n_ctx)
+            kl_w = real.float() / max(1, n_real) if cfg.ld_positions == "real" else per_mid
+            ws = window_start(b, cfg.ad_window, cfg.seed, self.step, i)
+            ids = b.input_ids.to(self.dev, non_blocking=True)
+            pos = b.position_ids.to(self.dev, non_blocking=True)
+            labels = b.real_labels.to(self.dev, non_blocking=True)
+            weights = (per_mid.to(self.dev), kl_w.to(self.dev))
+            with torch.autocast(self.dev.type, dtype=torch.bfloat16):
+                main, ad, stats = self.objective(ids, pos, labels, ws, weights)
+            loss = main
+            if ad is not None:
+                loss = loss + cfg.gamma * ad / len(used)
+                s["ad"] += float(stats["ad"])
+            loss.backward()
+            s["loss"] += float(main.detach())
+            m = mid.to(self.dev)[stats["sel"]]
+            s["ce_mid"] += float(stats["ce_pos"][m].sum())
+            s["ce_ctx"] += float(stats["ce_pos"][~m].sum())
+            s["ld_mid"] += float(stats["kl_pos"][m].sum())
+            s["ld_ctx"] += float(stats["kl_pos"][~m].sum())
+        ad_mean = s["ad"] / max(1, len(used))
+        gamma = cfg.gamma if self.objective.use_ad else 0.0
+        return {"loss": s["loss"] + gamma * ad_mean, "ce": s["ce_mid"] / max(1, n_mid),
+                "ld": s["ld_mid"] / max(1, n_mid), "ad": ad_mean, "n_targets": n_mid,
+                "ce_ctx": s["ce_ctx"] / max(1, n_ctx) if cfg.ctx_weight > 0 else None,
+                "ld_ctx": s["ld_ctx"] / max(1, n_ctx), "ld_real": (s["ld_mid"] + s["ld_ctx"]) / max(1, n_real),
+                "n_real": n_real}
+
+    def _calibrate_subln(self, model) -> dict:
+        """Measure the SubLN scales on the FP model (before surgery) over `subln_calib_rows` train rows drawn by a
+        generator seeded with the run seed (independent of the training order); write <out>/subln_scales.json."""
+        import random
+
+        from tercel.student.surgery import measure_subln_input_rms
+
+        cfg = self.cfg
+        rows = sorted(random.Random(f"subln-calibration/{cfg.seed}").sample(range(len(self.train_rows)),
+                                                                           cfg.subln_calib_rows))
+        inputs = []
+        for k in rows:
+            t, f = self.train_rows.row(k)
+            ids, pos, _ = row_arrays(t, f)
+            inputs.append((torch.from_numpy(ids)[None], torch.from_numpy(pos)[None],
+                           torch.from_numpy((f & REAL) != 0)[None]))
+        attn, mlp = measure_subln_input_rms(model, inputs)
+        rec = {"rows": rows, "split": cfg.train_split, "n_tokens": int(sum(int(m.sum()) for _, _, m in inputs)),
+               "attn": attn, "mlp": mlp}
+        (self.out / "subln_scales.json").write_text(json.dumps(rec, indent=1) + "\n")
+        print(f"subln: calibrated on rows {rows}: attn {min(attn):.3g}–{max(attn):.3g}, "
+              f"mlp {min(mlp):.3g}–{max(mlp):.3g}", flush=True)
         return rec
 
     # ---- checkpoint = val + state + ternary export (+ GGUF)

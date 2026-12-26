@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tercel.data.fim import DOC_START, LOSS
+from tercel.data.fim import DOC_START, LOSS, REAL
 from tercel.data.pack import Shard
 
 IGNORE = -100
@@ -43,6 +43,18 @@ def row_arrays(tokens: np.ndarray, flags: np.ndarray) -> tuple[np.ndarray, np.nd
     tgt = ((f[1:] & LOSS) != 0) & ~start[1:]
     labels[:-1] = np.where(tgt, t[1:], IGNORE)
     return t, pos, labels
+
+
+def real_labels(tokens: np.ndarray, flags: np.ndarray) -> np.ndarray:
+    """Next-token labels at every position whose next token is REAL (not padding) and not the first token of the
+    next example (the per-example attention reset gives it no context): the "all tokens" positions of E09/E20.
+    A superset of `row_arrays`' LOSS labels, with the same values where both are set."""
+    t = np.asarray(tokens).astype(np.int64)
+    f = np.asarray(flags)
+    out = np.full(t.shape[0], IGNORE, dtype=np.int64)
+    tgt = ((f[1:] & REAL) != 0) & ((f[1:] & DOC_START) == 0)
+    out[:-1] = np.where(tgt, t[1:], IGNORE)
+    return out
 
 
 def l2r_label_mask(flags: np.ndarray) -> np.ndarray:
@@ -66,6 +78,7 @@ class Batch:
     position_ids: torch.Tensor  # [B, T] int64
     labels: torch.Tensor  # [B, T] int64
     l2r: torch.Tensor  # [B, T] bool, label positions inside L2R examples
+    real_labels: torch.Tensor | None = None  # [B, T] int64, labels at every REAL next-token position (`real_labels`)
 
     def n_targets(self) -> int:
         return int((self.labels != IGNORE).sum())
@@ -78,6 +91,7 @@ def stack_rows(rows: list[tuple[np.ndarray, np.ndarray]]) -> Batch:
         position_ids=torch.from_numpy(np.stack([p[1] for p in parts])),
         labels=torch.from_numpy(np.stack([p[2] for p in parts])),
         l2r=torch.from_numpy(np.stack([l2r_label_mask(f) for _, f in rows])),
+        real_labels=torch.from_numpy(np.stack([real_labels(t, f) for t, f in rows])),
     )
 
 

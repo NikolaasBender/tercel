@@ -73,6 +73,52 @@ def tercel_config() -> dict:
     }
 
 
+@torch.no_grad()
+def measure_subln_input_rms(model: Qwen2ForCausalLM, inputs) -> tuple[list[float], list[float]]:
+    """Mean per-token RMS of the tensors SubLN will normalise, per layer, in an FP model *before* surgery: the input
+    of `self_attn.o_proj` (concatenated heads) and of `mlp.down_proj` (act(gate)·up).
+
+    `inputs`: iterable of (input_ids [B,T], position_ids [B,T], mask [B,T] bool); only masked tokens count. The forward
+    is the trainer's (attention_mask=None, use_cache=False, so the per-example reset applies). Returns (attn, mlp)
+    lists of floats, one per layer; `set_subln_scales` turns them into the SubLN weights (ternary-convergence.md M3)."""
+    layers = _layers(model)
+    sums = {k: [0.0] * len(layers) for k in ("attn", "mlp")}
+    state: dict = {"mask": None, "n": 0}
+
+    def hook(kind: str, i: int):
+        def fn(mod, args):
+            x = args[0].float()
+            rms = x.pow(2).mean(-1).sqrt()  # [B, T]
+            sums[kind][i] += float(rms[state["mask"]].double().sum())
+
+        return fn
+
+    handles = []
+    for i, layer in enumerate(layers):
+        handles.append(layer.self_attn.o_proj.register_forward_pre_hook(hook("attn", i)))
+        handles.append(layer.mlp.down_proj.register_forward_pre_hook(hook("mlp", i)))
+    try:
+        for ids, pos, mask in inputs:
+            dev = next(model.parameters()).device
+            state["mask"] = mask.to(dev)
+            state["n"] += int(mask.sum())
+            model.model(input_ids=ids.to(dev), position_ids=pos.to(dev), attention_mask=None, use_cache=False)
+    finally:
+        for h in handles:
+            h.remove()
+    n = max(1, state["n"])
+    return [s / n for s in sums["attn"]], [s / n for s in sums["mlp"]]
+
+
+@torch.no_grad()
+def set_subln_scales(model: Qwen2ForCausalLM, attn: list[float], mlp: list[float]) -> None:
+    """Set every element of layer i's `self_attn.sub_norm` / `mlp.sub_norm` weight to attn[i] / mlp[i], so each SubLN
+    restores the mean RMS its input had in the FP model (instead of rescaling it to 1)."""
+    for i, layer in enumerate(_layers(model)):
+        layer.self_attn.sub_norm.weight.fill_(attn[i])
+        layer.mlp.sub_norm.weight.fill_(mlp[i])
+
+
 def bitlinears(model: nn.Module) -> Iterator[tuple[str, nn.Module]]:
     """(qualified name, module) for every BitLinear / FrozenBitLinear, in model order."""
     for name, mod in model.named_modules():

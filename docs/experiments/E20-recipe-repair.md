@@ -33,12 +33,14 @@ Which fixes buy at least 2× token efficiency before any scale-up is sized?
 | Arm | Config | Change vs control | Pre-registered prediction (FIM val CE at 50M) |
 | --- | --- | --- | --- |
 | T1 | `configs/train_e20_tau1.toml` | τ = 1 | ≤ 4.44 |
-| LR | `configs/train_e20_ldreal.toml` | τ = 1, LD on every REAL position (D041 E09 arm D) | ≥ 0.2 better than T1 |
-| LC | `configs/train_e20_ldreal_ctx02.toml` | as LR, plus context CE+LD at weight 0.2 (D041 arm C) | between LR and T1 on FIM; better L2R |
-| SI | `configs/train_e20_subln.toml` | τ = 1, calibrated SubLN init | lower CE at step 0 (< 16.8) and ≤ T1 at 50M |
+| LR | `configs/train_e20_ldreal.toml` | τ = 1; LD = LD_mid + 1·LD_ctx, each normalised over its own positions (context = REAL, not LOSS; sentinels included); CE on the middle only | ≥ 0.2 better than T1 |
+| LC | `configs/train_e20_ctx02.toml` | τ = 1; CE and LD on context at weight 0.2, separately normalised (D041 E09 arm C) | between LR and T1 on FIM; better L2R |
+| SI | `configs/train_e20_subln.toml` | τ = 1, calibrated SubLN init (FP student 18.9 → 3.0 FIM CE before quantization, 4 val rows) | lower CE at step 0 (< 16.8) and ≤ T1 at 50M |
+
+Amended 2026-12-26 before LR and LC ran. Distill's first LR config used one mean over all REAL positions. That cuts each middle position's LD weight to about 1/14 (93% of REAL positions are context), which confounds "more signal" with "less middle signal". Separate normalisation, as in the literature's T4 and D041 arm B, tests the intended question.
 
 - **Decision rules:**
-  - An arm counts as a win if it beats the control by ≥ 0.1 FIM val CE (the E08 switch bar).
+  - T1 wins if it beats the control by ≥ 0.1 FIM val CE (the E08 switch bar). LR, LC and SI all carry τ = 1, so they are judged against **T1** with the same 0.1 bar.
   - The best combination of winning arms then runs a **300M confirmation** with WSD decay, compared with E10's b250 branch at 300M (FIM val CE 2.644, fast SAFIM 2.73).
   - The new recipe is adopted if the 300M confirmation reaches ≤ 2.49, E10's 600M value: at least 2× token efficiency.
   - No scale-up or cloud spend is sized until that confirmation, and then in supervised positions, not processed tokens.

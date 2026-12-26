@@ -138,6 +138,95 @@ def reference_ce_kl(h_s, w_s, labels, h_t=None, w_t=None, lam=1.0, tau=5.0) -> t
     return ce + lam * kl
 
 
+class _FusedLMHeadWeightedCEKL(torch.autograd.Function):
+    """Like `_FusedLMHeadCEKL`, but with a weight per position for each term: returns
+    sum_t ce_w[t]·CE_t + lam·sum_t kl_w[t]·KL_t (KL at temperature tau, teacher || student). The caller puts the
+    normalisation into the weights (e.g. 1/N_middle on middle positions, ctx_weight/N_context on context ones), so CE
+    and KL can cover different positions. Positions with ce_w = 0 may carry IGNORE labels. One chunk of logits alive at
+    a time; gradients computed in forward and rescaled in backward."""
+
+    @staticmethod
+    def forward(ctx, h_s, w_s, h_t, w_t, labels, ce_w, kl_w, lam, tau, chunk, compute_dtype, stats):
+        need_h, need_w = ctx.needs_input_grad[0], ctx.needs_input_grad[1]
+        grad_h = torch.zeros_like(h_s) if need_h else None
+        grad_w = torch.zeros(w_s.shape, dtype=torch.float32, device=w_s.device) if need_w else None
+        ws = w_s.detach().to(compute_dtype)
+        wt = None if w_t is None else w_t.detach().to(compute_dtype)
+        n = h_s.shape[0]
+        ce_pos = torch.zeros(n, dtype=torch.float32, device=h_s.device)
+        kl_pos = torch.zeros(n, dtype=torch.float32, device=h_s.device)
+        for a in range(0, n, chunk):
+            b = min(a + chunk, n)
+            hs_c = h_s[a:b].detach().to(compute_dtype)
+            y = labels[a:b]
+            cw = ce_w[a:b].float()
+            y_safe = torch.where(y != IGNORE, y, torch.zeros_like(y))
+            zs = (hs_c @ ws.T).float()  # [C, V]
+            lse = torch.logsumexp(zs, dim=-1)
+            ce_pos[a:b] = torch.where(cw != 0, lse - zs.gather(-1, y_safe.unsqueeze(-1)).squeeze(-1), 0.0)
+            # dCE/dz = softmax(z) - onehot(y), times the CE weight
+            g = torch.exp(zs - lse.unsqueeze(-1))
+            g.scatter_add_(-1, y_safe.unsqueeze(-1), -torch.ones_like(lse).unsqueeze(-1))
+            g.mul_(cw.unsqueeze(-1))
+            if wt is not None:
+                kw = kl_w[a:b].float()
+                zt = (h_t[a:b].to(compute_dtype) @ wt.T).float()
+                log_pt = torch.log_softmax(zt.div_(tau), dim=-1)
+                del zt
+                log_qs = torch.log_softmax(zs.div_(tau), dim=-1)
+                pt = log_pt.exp()
+                kl_pos[a:b] = (pt * (log_pt - log_qs)).sum(-1)
+                del log_pt
+                # dKL/dz_s = (softmax(z_s/tau) - softmax(z_t/tau)) / tau, times lam and the KL weight
+                g.add_(log_qs.exp_().sub_(pt).mul_(kw.unsqueeze(-1)), alpha=lam / tau)
+                del pt, log_qs
+            del zs
+            gc = g.to(compute_dtype)
+            del g
+            if need_h:
+                grad_h[a:b] = (gc @ ws).to(h_s.dtype)
+            if need_w:
+                grad_w += (gc.T @ hs_c).float()
+            del gc
+        loss = (ce_pos * ce_w.float()).sum() + lam * (kl_pos * kl_w.float()).sum()
+        ctx.save_for_backward(grad_h if need_h else torch.empty(0), grad_w if need_w else torch.empty(0))
+        ctx.need = (need_h, need_w)
+        ctx.w_dtype = w_s.dtype
+        if stats is not None:
+            stats["ce_pos"], stats["kl_pos"] = ce_pos, kl_pos
+        return loss
+
+    @staticmethod
+    def backward(ctx, go):
+        grad_h, grad_w = ctx.saved_tensors
+        need_h, need_w = ctx.need
+        gh = grad_h * go.to(grad_h.dtype) if need_h else None
+        gw = (grad_w * go).to(ctx.w_dtype) if need_w else None
+        return gh, gw, None, None, None, None, None, None, None, None, None, None
+
+
+def fused_weighted_ce_kl(
+    h_s: torch.Tensor,
+    w_s: torch.Tensor,
+    labels: torch.Tensor,
+    ce_w: torch.Tensor,
+    kl_w: torch.Tensor,
+    h_t: torch.Tensor | None = None,
+    w_t: torch.Tensor | None = None,
+    lam: float = 1.0,
+    tau: float = 5.0,
+    chunk: int = 512,
+    compute_dtype: torch.dtype = torch.bfloat16,
+    stats: dict | None = None,
+) -> torch.Tensor:
+    """sum ce_w·CE + lam·sum kl_w·KL over positions [N] (weights [N], already normalised by the caller). `stats`
+    receives the detached per-position "ce_pos" (0 where ce_w = 0) and "kl_pos" (0 without a teacher)."""
+    if h_t is None:
+        lam = 0.0
+    return _FusedLMHeadWeightedCEKL.apply(h_s, w_s, h_t, w_t, labels, ce_w, kl_w, float(lam), float(tau), int(chunk),
+                                          compute_dtype, stats)
+
+
 # --------------------------------------------------------------------------- attention relation distillation
 
 

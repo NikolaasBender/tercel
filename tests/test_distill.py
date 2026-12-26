@@ -19,7 +19,7 @@ from tercel.data.fim import Example
 from tercel.data.pack import ShardWriter
 from tercel.student import load_ternary_v1
 from tercel.student.losses import BitDistillLoss, DistillConfig
-from tercel.train.data import IGNORE, ShardRows, stack_rows
+from tercel.train.data import IGNORE, Batch, ShardRows, stack_rows
 from tercel.train.distill import Config, DistillObjective, DistillTrainer, schedule_lr, window_start, wsd_decay_start
 from tercel.train.distill_gguf import gguf_name
 from tercel.train.finetune import Config as FtConfig
@@ -417,3 +417,158 @@ def test_e10_stop_rule():
     assert not e10_stop({300: (2.78, 1.0), 600: (1.78, 12.0)}, t)["stop"]  # SAFIM >= 10 at 600M
     assert not e10_stop({300: (2.78, 1.0), 600: (1.38, 5.0)}, t)["stop"]  # gap 2.0 -> 0.6: 1B gap ~0.33
     assert e10_stop({300: (2.0, 1.0), 600: (2.1, 3.0)}, t)["stop"]  # no progress: alpha < 0
+
+
+# --------------------------------------------------------------------------- E20: dense LD, context weight, SubLN init
+
+
+def test_weighted_head_matches_reference():
+    """fused_weighted_ce_kl = Σ ce_w·CE + λ·Σ kl_w·KL with full logits, values and gradients; with the LOSS-target
+    weights it equals fused_ce_kl."""
+    from tercel.student.losses import fused_ce_kl, fused_weighted_ce_kl
+
+    torch.manual_seed(0)
+    n, d, v, tau, lam = 37, 16, 50, 2.0, 0.7
+    h_s = torch.randn(n, d, requires_grad=True)
+    w_s = torch.randn(v, d, requires_grad=True)
+    h_t, w_t = torch.randn(n, d), torch.randn(v, d)
+    labels = torch.randint(0, v, (n,))
+    mid = torch.rand(n) < 0.3
+    labels_mid = torch.where(mid, labels, torch.full_like(labels, IGNORE))
+    ce_w = mid.float() / mid.sum() + 0.2 * (~mid).float() / (~mid).sum()
+    kl_w = torch.full((n,), 1.0 / n)
+    stats: dict = {}
+    got = fused_weighted_ce_kl(h_s, w_s, labels, ce_w, kl_w, h_t, w_t, lam=lam, tau=tau, chunk=8,
+                               compute_dtype=torch.float32, stats=stats)
+    gh, gw = torch.autograd.grad(got, (h_s, w_s))
+    zs, zt = h_s @ w_s.T, h_t @ w_t.T
+    ce = torch.nn.functional.cross_entropy(zs, labels, reduction="none")
+    lp_t, lp_s = torch.log_softmax(zt / tau, -1), torch.log_softmax(zs / tau, -1)
+    kl = (lp_t.exp() * (lp_t - lp_s)).sum(-1)
+    ref = (ce * ce_w).sum() + lam * (kl * kl_w).sum()
+    rh, rw = torch.autograd.grad(ref, (h_s, w_s))
+    torch.testing.assert_close(got, ref, rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(gh, rh, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(gw, rw, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(stats["kl_pos"], kl.detach(), rtol=1e-5, atol=1e-6)
+    # LOSS-target weights reproduce the old loss
+    w_mid = mid.float() / mid.sum()
+    old = fused_ce_kl(h_s[mid], w_s, labels_mid[mid], h_t[mid], w_t, lam=lam, tau=tau, chunk=8,
+                      compute_dtype=torch.float32)
+    new = fused_weighted_ce_kl(h_s, w_s, labels_mid, w_mid, w_mid, h_t, w_t, lam=lam, tau=tau, chunk=8,
+                               compute_dtype=torch.float32)
+    torch.testing.assert_close(new, old, rtol=1e-6, atol=1e-7)
+
+
+def test_real_labels_extend_loss_labels(root: Path):
+    rows = ShardRows(root / "train")
+    b = stack_rows([rows.row(i) for i in range(4)])
+    mid, real = b.labels != IGNORE, b.real_labels != IGNORE
+    assert bool((real | ~mid).all()) and int(real.sum()) > int(mid.sum())  # a strict superset (toy data: 240 vs 142)
+    assert torch.equal(b.labels[mid], b.real_labels[mid])
+    starts = b.position_ids == 0
+    assert not bool(real[:, :-1][starts[:, 1:]].any())  # never predicts the next example's first token
+
+
+def _manual_terms(student, teacher, b: Batch, tau: float):
+    """Per-position CE and KL(teacher‖student) at tau with full logits, bf16 matmuls as the fused head."""
+    from tercel.train.distill import hidden
+
+    with torch.no_grad():
+        hs = hidden(student, b.input_ids, b.position_ids)[0]
+        ht = hidden(teacher, b.input_ids, b.position_ids)[0]
+        zs = (hs.bfloat16() @ student.lm_head.weight.bfloat16().T).float()
+        zt = (ht.bfloat16() @ teacher.lm_head.weight.bfloat16().T).float()
+    y = b.real_labels[0]
+    real = y != IGNORE
+    ce = torch.nn.functional.cross_entropy(zs[real], y[real], reduction="none")
+    lp_t, lp_s = torch.log_softmax(zt[real] / tau, -1), torch.log_softmax(zs[real] / tau, -1)
+    kl = (lp_t.exp() * (lp_t - lp_s)).sum(-1)
+    return ce, kl, (b.labels[0] != IGNORE)[real]
+
+
+@pytest.mark.parametrize("ld_positions,ctx_weight", [("real", 0.0), ("real", 0.2), ("loss", 0.2)])
+def test_dense_objective_equals_manual(root: Path, ld_positions: str, ctx_weight: float):
+    tr = DistillTrainer(cfg_for(root, f"dense-{ld_positions}-{ctx_weight}", ld_positions=ld_positions,
+                                ctx_weight=ctx_weight, gamma=0.0, tau=1.0), root=root)
+    tr.model.eval()
+    b = stack_rows([tr.train_rows.row(0)])
+    ce, kl, mid = _manual_terms(tr.model, tr.teacher, b, 1.0)
+    n_mid, n_ctx, n_real = int(mid.sum()), int((~mid).sum()), mid.numel()
+    assert n_real > n_mid > 0
+    ce_w = mid.float() / n_mid + ctx_weight * (~mid).float() / n_ctx
+    kl_w = torch.full((n_real,), 1 / n_real) if ld_positions == "real" else ce_w
+    want = (ce * ce_w).sum() + (kl * kl_w).sum()
+    real = b.real_labels != IGNORE
+    m = b.labels != IGNORE
+    w_ce = m.float() / n_mid + ctx_weight * (real & ~m).float() / n_ctx
+    w_kl = real.float() / n_real if ld_positions == "real" else w_ce
+    with torch.no_grad():
+        main, _, stats = tr.objective(b.input_ids, b.position_ids, b.real_labels, 0, (w_ce, w_kl))
+    torch.testing.assert_close(main, want, rtol=1e-4, atol=1e-5)
+    torch.testing.assert_close(stats["kl_pos"], kl, rtol=1e-4, atol=1e-5)
+    assert int(stats["sel"].sum()) == (n_real if ld_positions == "real" or ctx_weight > 0 else n_mid)
+
+
+def test_dense_training_logs_and_resumes_exactly(root: Path):
+    kw = dict(ld_positions="real", ctx_weight=0.2, subln_init="calibrated", tau=1.0, lr=1e-2,
+              total_tokens=STEP_TOKENS * 40, ckpt_every_tokens=STEP_TOKENS * 15)
+    full = DistillTrainer(cfg_for(root, "dense-full", **kw), root=root)
+    assert full.run() == "ok"
+    rec = jsonl(root / "dense-full" / "train.jsonl")
+    assert all(r["n_real"] > r["n_targets"] > 0 and r["ce_ctx"] > 0 and r["ld_real"] > 0 for r in rec)
+    # the calibrated student starts close to the toy teacher (LD ~0.02 at step 1), so only middle CE has room to fall
+    assert np.mean([r["ce"] for r in rec[-5:]]) < np.mean([r["ce"] for r in rec[:5]])
+    val = jsonl(root / "dense-full" / "val.jsonl")
+    assert val[-1]["val_ce_all"] < val[0]["val_ce_all"]
+    for until in (13 * STEP_TOKENS, 27 * STEP_TOKENS, 0):
+        seg = DistillTrainer(cfg_for(root, "dense-seg", **kw), root=root)
+        seg.run(until_tokens=until)
+    _same_run(root / "dense-full", root / "dense-seg", full, seg)
+    keys = ("ce_ctx", "ld_ctx", "ld_real", "n_real")
+    assert [tuple(r[k] for k in keys) for r in rec] == \
+        [tuple(r[k] for k in keys) for r in jsonl(root / "dense-seg" / "train.jsonl")]
+    # the old configs' fingerprint ignores the new fields at their defaults; set, they enter it
+    assert Config(name="x", out_dir="x").fingerprint() != Config(name="x", out_dir="x", ctx_weight=0.2).fingerprint()
+
+
+def test_calibrated_subln_restores_the_fp_function(root: Path, monkeypatch):
+    """With quantization off, SubLN at 1 wrecks the FP student; calibrated SubLN brings it close to the model without
+    SubLN (= the teacher's function), as M3 found on the real 0.5B."""
+    from tercel.student.bitlinear import BitLinear
+
+    monkeypatch.setattr(BitLinear, "forward",
+                        lambda self, x: torch.nn.functional.linear(self._maybe_norm(x), self.weight, self.bias))
+    ce = {}
+    for init in ("one", "calibrated"):
+        tr = DistillTrainer(cfg_for(root, f"subln-{init}", subln_init=init, val_rows=12), root=root)
+        ce[init] = tr.validate()["val_ce_all"]
+        if init == "calibrated":
+            sc = json.loads((root / "subln-calibrated" / "subln_scales.json").read_text())
+            assert len(sc["rows"]) == 8 and sc["n_tokens"] > 0
+            layer = tr.model.model.layers[1]
+            assert torch.equal(layer.self_attn.sub_norm.weight, torch.full_like(layer.self_attn.sub_norm.weight,
+                                                                                 sc["attn"][1]))
+            for layer in tr.model.model.layers:  # bypass SubLN: the FP function the calibration aims at
+                layer.self_attn.o_proj.set_pre_norm(None)
+                layer.mlp.down_proj.set_pre_norm(None)
+            ce["fp"] = tr.validate()["val_ce_all"]
+    assert ce["calibrated"] < ce["one"]
+    assert ce["calibrated"] - ce["fp"] < 0.5 * (ce["one"] - ce["fp"]), ce
+
+
+def test_e20_configs():
+    """The E20 arms differ from the running tau1 arm only in the intended fields, and the new fields left at their
+    defaults keep tau1's fingerprint (4fc067ea…, computed with the code before E20's fields existed)."""
+    from dataclasses import asdict
+
+    tau1 = Config.load(ROOT / "configs" / "train_e20_tau1.toml")
+    assert tau1.fingerprint() == "4fc067ea9e09e5ab7b02d286864cc6e7a167d472b7a61235b609432a35c7b2ff"
+    assert not tau1.dense and tau1.subln_init == "one"
+    want = {"ldreal": {"ld_positions": "real"}, "ldreal_ctx02": {"ld_positions": "real", "ctx_weight": 0.2},
+            "subln": {"subln_init": "calibrated"}}
+    for arm, fields_ in want.items():
+        c = Config.load(ROOT / "configs" / f"train_e20_{arm}.toml")
+        a, b = asdict(tau1), asdict(c)
+        assert {k for k in a if a[k] != b[k]} == {"name", "out_dir", *fields_}, arm
+        assert all(b[k] == v for k, v in fields_.items()) and c.out_dir == f"runs/e20/{arm}"
