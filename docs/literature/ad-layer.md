@@ -89,7 +89,7 @@ Wen, Y. et al., 2025. Findings of IJCNLP-AACL 2025 (peer-reviewed). <https://acl
 ## C. Ternary / quantised decoders (closest to our setting)
 
 ### 7. BitNet Distillation (BitDistill)
-Wu, X. et al., 2025. arXiv preprint. <https://arxiv.org/abs/2510.13998> · code: <https://github.com/microsoft/BitNet/tree/main/bitdistill>
+Wu, X. et al., 2025. arXiv preprint. <https://arxiv.org/abs/2510.13998> · code: only in the unmerged PR <https://github.com/microsoft/BitNet/pull/382> (checked 2026-12-26; the earlier `tree/main/bitdistill` link returns 404)
 
 - **What they did.**
   - Pipeline: SubLN, then 10B-token continued pre-training, then CE + logit KL (τ = 5) + MiniLMv2 Q/K/V relation KL at **one layer**.

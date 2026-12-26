@@ -696,3 +696,29 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - It's preemptible: if the literature review yields a recipe change worth testing, the parent stops it (resumable).
   - 1B evals run by hand afterwards, with the driver's `eval_point` steps. The driver can't be re-run, because its 600M stop check would fire again.
 - **Literature review commissioned:** `docs/literature/ternary-convergence.md` (token budgets, convergence tricks) and `docs/literature/distill-efficiency.md` (loss design, on-policy distillation, repetition).
+
+## D049 E10's recipe has defects; the 1B curve run is preempted for E20 (recipe repair) and E21 (decode checks); no scale-up until a 300M confirmation
+
+- **Date:** 2026-12-26, about 10:00 EST. Sources:
+  - [distill-efficiency.md](literature/distill-efficiency.md)
+  - [ternary-convergence.md](literature/ternary-convergence.md)
+- **Findings:** both literature agents measured them on our runs.
+  - **LD is nearly inert:** at τ = 5 with no τ² factor its gradient is about 1/1,300 of CE's. Both LLM temperature sweeps in the literature (Busbridge et al. 2025; Minitron) find τ = 1 best. BitDistill's τ = 5 was never tested.
+  - **Few supervised positions:** only 7.2% of tokens carry a loss, so E10's 600M processed tokens are about 43M supervised positions.
+  - **SubLN init:** with scale 1 it breaks the FP student (FIM CE 18.9 vs 3.2 calibrated).
+  - **Noise-like drift:** weight drift grows like √t with 16k-token steps.
+  - **Loops:** they did not shrink from 300M to 600M.
+  - **Silence:** it is mostly the sampler. The student's flat distribution keeps llama.cpp's n large, so `3·p_eog·n > p_txt` fires.
+- **Decision (parent, $0, GPU only):**
+  - **E10 stopped:** the E10 main resume (D048) stopped at about 549M (STOP file; resumable). The 1B point would measure a recipe we would not scale.
+  - **E20** runs the 50M arms T1 (τ = 1), LR (LD on all REAL positions), LC (+ context weight 0.2) and SI (calibrated SubLN). Predictions and the adoption rule are fixed on the E20 page before results.
+    - An arm wins at ≥ 0.1 better than 4.544.
+    - The best combination then runs a 300M confirmation, adopted if ≤ 2.49 FIM val CE (at least 2× E10's efficiency).
+    - E09 is folded into E20.
+  - **E21 (CPU):** decode-time checks on the 600M student, and a pre-check for whether teacher-vetoed on-policy distillation targets the loops.
+  - **No scale-up or cloud request is sized** until the 300M confirmation, and then in supervised positions.
+  - The grant drafts' compute plan (sweeps first) already fits this.
+- **Nick:** this answers his "what does the literature say, what can we lift". His choice of scale vs recipe stays open until E20 reports.
+- **Corrections:**
+  - BitDistill's code is only in the unmerged PR microsoft/BitNet#382. The `tree/main/bitdistill` link cited in `literature/ad-layer.md` returns 404 and must be fixed.
+  - E10's own SubLN/τ choices followed BitDistill (D0xx in student.md) and were reasonable defaults; they were not checked against the LLM temperature sweeps.

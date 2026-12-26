@@ -1,0 +1,56 @@
+# E20: Distillation recipe repair (temperature, loss positions, SubLN init)
+
+- **Status:** running (arm T1 launched 2026-12-26)
+- **Phase:** 4 ([plan](../plan.md)); deviation recorded in [D049](../decisions.md)
+- **Paper:** the distillation-recipe section; claims C10/C11 neighbourhood. Sources: [distill-efficiency.md](../literature/distill-efficiency.md), [ternary-convergence.md](../literature/ternary-convergence.md)
+
+## Question
+
+Why did E10 fail? Its decayed FIM val CE was 2.491 at 600M against the teacher's 0.78, with fast SAFIM 4.40, and the stop rule fired (D048). The candidate causes are recipe defects:
+- logit distillation that is nearly inert;
+- 7% supervised positions;
+- a function-breaking SubLN init.
+
+Which fixes buy at least 2× token efficiency before any scale-up is sized?
+
+## Evidence that motivated it (measured by the literature agents on our runs; see the two reports)
+
+- **LD gradient:** at τ = 5 with no τ² factor, LD's gradient on the student logits is about 1/1,300 of CE's (0.00045 vs 0.595, 12 val rows, 600M checkpoint). At τ = 1 it is about 0.6 of CE's.
+- **Supervised positions:** a mean of 1,182 of 16,384 tokens per step carry a loss (7.2%).
+- **SubLN init:**
+  - Inserting SubLN with scale 1 alone raises the FP student's FIM CE to 18.9 (4 val rows). A per-layer calibrated scale gives 3.2.
+  - Ternarising alone gives 16.6.
+- **Weight drift:** relative L1 drift from the initial latent weights is 0.67 / 0.98 / 1.00 at 250M / 500M / 600M; 40% of ternary codes changed. That growth is about √t, so it looks noise-dominated (16k-token steps at lr 1e-4).
+- **Loops:** loops to the 128-token cap on fast-SAFIM block did not shrink from 300M to 600M (127 → 131 of 300).
+
+## Protocol (fixed before running)
+
+- **Control:** E07 lr 1e-4 (`configs/train_e07_lr1e-4.toml`, `runs/e07/lr1e-4`).
+  - FIM val CE **4.544** at 50M tokens on `data/shards/distill` (v1).
+  - Teacher v1, AD at the last layer, τ = 5, cosine schedule.
+- **Arms** (50M tokens each, seed 0, everything else identical to the control):
+
+| Arm | Config | Change vs control | Pre-registered prediction (FIM val CE at 50M) |
+| --- | --- | --- | --- |
+| T1 | `configs/train_e20_tau1.toml` | τ = 1 | ≤ 4.44 |
+| LR | `configs/train_e20_ldreal.toml` | τ = 1, LD on every REAL position (D041 E09 arm D) | ≥ 0.2 better than T1 |
+| LC | `configs/train_e20_ldreal_ctx02.toml` | as LR, plus context CE+LD at weight 0.2 (D041 arm C) | between LR and T1 on FIM; better L2R |
+| SI | `configs/train_e20_subln.toml` | τ = 1, calibrated SubLN init | lower CE at step 0 (< 16.8) and ≤ T1 at 50M |
+
+- **Decision rules:**
+  - An arm counts as a win if it beats the control by ≥ 0.1 FIM val CE (the E08 switch bar).
+  - The best combination of winning arms then runs a **300M confirmation** with WSD decay, compared with E10's b250 branch at 300M (FIM val CE 2.644, fast SAFIM 2.73).
+  - The new recipe is adopted if the 300M confirmation reaches ≤ 2.49, E10's 600M value: at least 2× token efficiency.
+  - No scale-up or cloud spend is sized until that confirmation, and then in supervised positions, not processed tokens.
+- **Secondary metrics:** fast SAFIM, the loop rate (block outputs at the 128-token cap), step time, weight drift.
+- **Not in E20:** long-horizon lr (3e-5 to 5e-5) and batch size. They need 150M+ runs, and arms at 50M can't show them. They are queued after E20 if the 300M confirmation is borderline.
+- **Budget:** about 2.1–2.8 GPU-h per arm (LD on all positions estimated +25–40% step time, unmeasured); about 10 GPU-h in total plus the confirmation run (about 13 h).
+
+## Results
+
+| Arm | FIM val CE @50M | L2R | Δ vs 4.544 | step tok/s | notes |
+| --- | --- | --- | --- | --- | --- |
+| T1 | | | | | |
+| LR | | | | | |
+| LC | | | | | |
+| SI | | | | | |
