@@ -768,9 +768,13 @@ def table_onpolicy(js: dict) -> list[str]:
     veto_at = sum(v is not None and v == r["entry"] for v, r in zip(veto, rows))
     eog_top1 = sum(r["teacher_top1_eog"][r["entry"]] for r in rows)
 
-    def share(x, k=TOPK_VETO):
+    def share(x, extra: str = "", k=TOPK_VETO):
         x = np.asarray(x)
-        return f"{(x >= k).sum()}/{len(x)} ({100 * (x >= k).mean():.1f} %)"
+        return f"{(x >= k).sum()}/{len(x)} ({100 * (x >= k).mean():.1f} %){extra} | {100 * (x == 0).mean():.1f} %"
+
+    dev = [next((i for i, k in enumerate(r["rank"]) if k > 0), None) for r in rows]
+    dev_before = sum(d is not None and d < r["entry"] for d, r in zip(dev, rows))
+    dev_pos = [d for d in dev if d is not None]
 
     def wilson(k: int, m: int) -> str:
         p, z = k / m, 1.96
@@ -786,21 +790,26 @@ def table_onpolicy(js: dict) -> list[str]:
                       "entry_p_median": float(np.median(entry_p)), "veto_before_entry": veto_before, "veto_at_entry": veto_at,
                       "teacher_top1_eog_at_entry": eog_top1, "same_raw": sum(r["same_raw"] for r in scored),
                       "prompt_match": sum(r["prompt_match"] for r in scored),
-                      "decode_match": sum(r["decode_match"] for r in scored)}
+                      "decode_match": sum(r["decode_match"] for r in scored),
+                      "first_argmax_deviation_before_entry": dev_before,
+                      "first_argmax_deviation_median_pos": float(np.median(dev_pos)) if dev_pos else None,
+                      "entry_median_pos": float(np.median([r["entry"] for r in rows]))}
     out = ["## 5. On-policy pre-check: teacher ranks of the student's loop-entry token", "",
            f"{n} looping student outputs on fast SAFIM block ({len(scored)} scored; {n_in_token} span loops whose copies "
            "sit inside one token are left out). The teacher scores the exact server prompt + the student's tokens; "
            "rank 0 = teacher argmax. Entry = first non-blank token of the loop's second copy. "
            f"At the entry the student's token is the teacher's argmax on {k_top1}/{n} items.", "",
-           "| Position | tokens | outside teacher top-25 | teacher rank median | teacher p median |",
-           "| --- | --- | --- | --- | --- |",
-           f"| loop entry (copy 2 start) | {n} | {share(entry_rank)} {wilson(k_out, n)} | {np.median(entry_rank):.0f} | {np.median(entry_p):.3f} |",
+           "| Position | tokens | outside teacher top-25 | = teacher argmax | teacher rank median | teacher p median |",
+           "| --- | --- | --- | --- | --- | --- |",
+           f"| loop entry (copy 2 start) | {n} | {share(entry_rank, ' ' + wilson(k_out, n))} | {np.median(entry_rank):.0f} | {np.median(entry_p):.3f} |",
            f"| copy 1 start | {n} | {share(first_rank)} | {np.median(first_rank):.0f} | {np.median([r['p'][r['seg_tok'][0]] for r in rows]):.3f} |",
            f"| tokens before copy 1 | {len(pre)} | {share(pre)} | {np.median(pre) if pre else float('nan'):.0f} | |",
            f"| copy 1 after its first token | {len(pre_entry)} | {share(pre_entry)} | {np.median(pre_entry) if pre_entry else float('nan'):.0f} | |",
            f"| after the entry (inside the loop) | {len(inside)} | {share(inside)} | {np.median(inside) if inside else float('nan'):.0f} | |",
            "", f"Top-25 veto would first fire before the entry on {veto_before}/{n} items, at the entry on {veto_at}/{n}, "
-           f"never on {sum(v is None for v in veto)}/{n}. Teacher argmax at the entry is an EOG token on {eog_top1}/{n}.", "",
+           f"never on {sum(v is None for v in veto)}/{n}. Teacher argmax at the entry is an EOG token on {eog_top1}/{n}. "
+           f"The student first leaves the teacher's argmax before the entry on {dev_before}/{n} items (median token "
+           f"{np.median(dev_pos):.0f}; median entry token {np.median([r['entry'] for r in rows]):.0f}).", "",
            "Teacher p(student token) by loop copy (mean over items that reach the copy):", "",
            "| Copy | items | mean p | mean share outside top-25 |", "| --- | --- | --- | --- |"]
     for c in range(1, 7):
