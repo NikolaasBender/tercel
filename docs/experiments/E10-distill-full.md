@@ -1,6 +1,6 @@
 # E10: Full distillation, 1B tokens, WSD with cooldown branches at 250M and 500M
 
-- **Status:** planned. Protocol fixed 2026-12-24 (Distill) before any E10 training; trainer support, configs and driver are ready and tested on CPU. Starts when the E08 arms release the GPU (about 00:30 EST, 2026-12-25), the v2 shards are accepted (`data/shards/distill-v2/READY`, Data2) and the teacher-v2 verdict exists (`runs/teacher/v2/verdict.json`, Teacher).
+- **Status:** **stopped by the pre-registered rule at 600M** (2026-12-26 09:03 EST; [D048](../decisions.md)). Gate 1 fails for this recipe at the 1B budget. Recipe defects found afterwards: [D049](../decisions.md), [E20](E20-recipe-repair.md). Protocol fixed 2026-12-24 (Distill) before any E10 training.
 - **Phase:** 4 ([plan](../plan.md#phase-4-distillation-week-23)); [D044](../decisions.md#d044-e10--1b-tokens-with-wsd-and-cooldown-branches-rebalance-the-abstain-data-first-teacher-included)
 - **Paper:** Gate 1 and the token-scaling curve of ternary distillation; C10 (AD layer, via E08), C20 (abstention, E18 core set on the student)
 
@@ -54,15 +54,15 @@ How close does the ternary student get to its teacher on SAFIM after 0.3B, 0.6B 
 
 ## Environment
 
-Fill in when the run starts.
+Ran as the teacher-v1 variant (`runs/e10-tv1`), because teacher-v2 was rejected ([D047](../decisions.md)).
 
 | Field | Value |
 | --- | --- |
-| Date started | |
-| Git commit | |
+| Date started | 2026-12-25 03:39:54 EST |
+| Git commit | `7d8c522` (HEAD at launch), plus the uncommitted verdict JSON fix committed in `0442c538` |
 | Machine | 3090 workstation (48 GB RAM after D023) |
-| GPU, driver, CUDA | |
-| torch / transformers | |
+| GPU, driver, CUDA | RTX 3090, driver 570.195.03, CUDA 12.6 |
+| torch / transformers | 2.14.1+cu126 / 5.27.1 |
 | llama.cpp commit | fork `third_party/llama.cpp-tercel` (converter and `build-cpu`; recorded per GGUF and in each eval's `meta.json`) |
 | Teacher, data | `<root>/teacher_choice.json`, `<root>/data.json` |
 | Command | `mkdir -p runs/e10 && nohup bash src/tercel/train/e10.sh >> runs/e10/driver.log 2>&1 &` |
@@ -70,12 +70,37 @@ Fill in when the run starts.
 
 ## Results
 
-Not run yet. Tables: `uv run python -m tercel.train.distill_report runs/e10/b250 runs/e10/b500 runs/e10/main --parity-points e10 --curve --e18 student-e10-300M:teacher_v2 student-e10-600M:teacher_v2 student-e10-1B:teacher_v2 --compare runs/e10/evals/compare*.json` (the driver writes it to `runs/e10/evals/report.md`).
+Run: `runs/e10-tv1`, teacher-v1 on `distill-v2`. The 300M and 600M points are the b250 / b500 WSD branches.
+
+**Learning curve and screens:**
+
+| Point | FIM val CE | L2R val CE | Gap to teacher (0.778) | Fast SAFIM avg(b,c,a) | Own-repo EM / suppression | Parity screen (20 prompts) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100M (stable) | 3.584 | 3.572 | | | | |
+| 250M (stable) | 3.062 | 3.106 | | | | |
+| 300M (b250, decayed) | 2.644 | 2.727 | 1.87 | 2.73 | 1.50 / 38.4% | KL 0.00312 = 2.53× floor |
+| 500M (stable) | 2.832 | 2.909 | | | | |
+| 600M (b500, decayed) | 2.491 | 2.608 | 1.71 | 4.40 | 2.88 / 30.25% | KL 0.00266 = 3.38× floor (over 3×) |
+| 549M (stable, after D048 resume) | 2.806 | 2.892 | | | | |
+
+**References:** teacher-v1 fast SAFIM 42.92 and own-repo 31.25 / 4.5%, run on upstream CUDA. The student ran on fork CPU, so these pairs mix backends (D050 audit); the CPU references are being re-run.
+
+**Stop rule:**
+- 300M: R1 continue.
+- 600M: R2 **stop**, predicted 1B gap 1.61 > 0.5 and SAFIM 4.40 < 10 (`runs/e10-tv1/evals/stop-{300M,600M}.json`).
+
+**E18 probes at 300M:** C unwanted 0.0 / 0.3, a5_boundary silence 100 / 99, a5_enter silence 9.5 / 4.0 vs teacher.
+
+**Failure modes** (E21): repetition loops (131/300 block outputs at the 128-token cap at 600M) and sampler silence on a flat output distribution.
 
 ## Deviations from protocol
 
-None yet.
+- Teacher-v1 variant on the v2 shards (the D044 fallback, D047).
+- After the stop, the main run was resumed toward 1B as a curve measurement (D048). It was preempted at 549M for E20 (D049), so there is no 1B point.
+- No full-SAFIM Gate 1 run: the early-Gate condition (within 2 fast-SAFIM points) never held, and the 1B point was not reached.
 
 ## Takeaways
 
-Not run yet.
+- The token-scaling curve flattens: local exponent 0.22 → 0.14, and a fitted floor of about 1.55 nats stable / about 1.2 decayed (ternary-convergence.md M4).
+- On this recipe, more tokens alone don't reach the teacher. Two-point fits predict a 1.21-nat gap at 10B.
+- Two defects explain much of the inefficiency, and E20 tests the fixes: LD was nearly inert at τ = 5 without τ², and only 7.2% of positions were supervised.
