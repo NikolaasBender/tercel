@@ -244,6 +244,7 @@ def ownrepo_rescore(items: dict[str, dict], rows: list[dict], cuts: dict[str, Ca
             c = cut(r["content"])
             shown = postprocess_suggestion(c, ctx)
             out[name][r["id"]] = {"em_strict": shown is not None and shown == tgt, "cut": c != r["content"],
+                                  "changed": shown != r["shown"],
                                   "shown_nonempty": shown is not None and shown.strip() != ""}
     return out
 
@@ -558,8 +559,8 @@ def table_truncate(js: dict) -> list[str]:
     out = ["## 1. Post-hoc loop truncation (no generation)", "",
            "Fast SAFIM `infill`, saved greedy outputs. pass@1 (%) as saved, then Δ truncated − saved [95% bootstrap CI]; "
            "`avg` = mean of block, control, api (normal-approximation CI). `loops` = items looping to the 128 cap; "
-           "`cut` = items the rule shortened.", "",
-           "| Model | Split | n | loops | pass@1 | cut (line) | Δ line | cut (16-gram) | Δ 16-gram |",
+           "`changed` = items whose post-processed completion the rule changed (only those are re-executed).", "",
+           "| Model | Split | n | loops | pass@1 | changed (line) | Δ line | changed (16-gram) | Δ 16-gram |",
            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     js["truncate_safim"] = {}
     for model in SAFIM_MODELS:
@@ -575,7 +576,7 @@ def table_truncate(js: dict) -> list[str]:
                 pr = paired_row({t: v["passed"] for t, v in res[k].items()}, o)
                 per[k].append(pr)
                 js["truncate_safim"][f"{model}/{split}/{k}"] = pr
-                row += [str(sum(v["cut"] for v in res[k].values())), fmt_ci(pr)]
+                row += [str(sum(v["changed"] for v in res[k].values())), fmt_ci(pr)]
             out.append("| " + " | ".join(row) + " |")
         if len(per["line"]) == 3:
             out.append(f"| {model} | **avg** | | | {np.mean([r['b'] for r in per['line']]):.2f} | | {avg_row(per['line'])} | | {avg_row(per['ngram16'])} |")
@@ -598,7 +599,7 @@ def table_truncate(js: dict) -> list[str]:
 
     out += ["", "Own-repo-v2, saved outputs (the e21 runs cover the seeded subset), strict EM (%) after llama.vscode "
             "post-processing:", "",
-            "| Model | Run | Mode | n | loops | EM | cut (line) | Δ line | cut (16-gram) | Δ 16-gram |",
+            "| Model | Run | Mode | n | loops | EM | changed (line) | Δ line | changed (16-gram) | Δ 16-gram |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     js["truncate_ownrepo"] = {}
     for p in sorted((OUT / "truncate").glob("ownrepo-*.json")):
@@ -609,7 +610,7 @@ def table_truncate(js: dict) -> list[str]:
         for k in ("line", "ngram16"):
             pr = paired_row({t: v["em_strict"] for t, v in res[k].items()}, o)
             js["truncate_ownrepo"][f"{p.stem}/{k}"] = pr
-            row += [str(sum(v["cut"] for v in res[k].values())), fmt_ci(pr)]
+            row += [str(sum(v["changed"] for v in res[k].values())), fmt_ci(pr)]
         out.append("| " + " | ".join(row) + " |")
     return out
 
@@ -632,10 +633,11 @@ def _safim_run(name: str, config: str, split: str) -> tuple[dict, dict]:
 
 def table_safim(js: dict) -> list[str]:
     out = ["## 2-3. Sampler configs on fast SAFIM `infill` (CPU, one slot, configs interleaved per item)", "",
-           "pass@1 (%), loops to the cap, mean generated tokens; Δ config − base on the same items [95% bootstrap CI]. "
+           "pass@1 (%), loops to the cap, items at the 128-token cap (any content), mean generated tokens; Δ config − base "
+           "on the same items [95% bootstrap CI]. "
            "Student base = the saved fast-SAFIM run (same CPU build); teacher and stock base re-run here on CPU.", "",
-           "| Model | Split | Config | n | pass@1 | Δ pass@1 vs base | loops | Δ loops (pts) vs base | mean tokens |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+           "| Model | Split | Config | n | pass@1 | Δ pass@1 vs base | loops | Δ loops (pts) vs base | at cap | mean tokens |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     js["safim"] = {}
     runs = sorted(p.name for p in (OUT / "safim").glob("*")) if (OUT / "safim").exists() else []
     for name in runs:
@@ -654,8 +656,10 @@ def table_safim(js: dict) -> list[str]:
                 pl = paired_row(lp, bl)
                 js["safim"][f"{name}/{split}/{c}"] = {"pass": pp, "loops": pl}
                 toks = np.mean([g[t]["tokens_predicted"] for t in common])
+                cap = sum(g[t]["tokens_predicted"] >= N_PREDICT for t in common)
+                js["safim"][f"{name}/{split}/{c}"] |= {"at_cap": cap, "mean_tokens": float(toks)}
                 out.append(f"| {name} | {split} | {c} | {len(common)} | {pp['a']:.2f} | {'—' if c == 'base' else fmt_ci(pp)} | "
-                           f"{sum(lp.values())} | {'—' if c == 'base' else fmt_ci(pl)} | {toks:.1f} |")
+                           f"{sum(lp.values())} | {'—' if c == 'base' else fmt_ci(pl)} | {cap} | {toks:.1f} |")
     # check: base under cache_prompt + this thread count vs the saved run
     out += ["", "Base config vs the saved fast-SAFIM run (raw output identical, items):", "",
             "| Run | Split | n | identical raw | saved run backend |", "| --- | --- | --- | --- | --- |"]
@@ -678,10 +682,10 @@ def table_safim(js: dict) -> list[str]:
 
 def table_editor(js: dict) -> list[str]:
     out = ["## 4. Silence split: own-repo-v2 and abstain C at argmax and editor top_k 40/10/3", "",
-           f"own-repo ({EDITOR_SAMPLE['ownrepo']} of 800, seed {SEED}): suppression = no suggestion shown; raw-empty = "
-           "server returned blank; EM strict. "
-           f"C ({EDITOR_SAMPLE['C']} of 300 abstain items): unwanted = a suggestion shown. "
-           "Δ vs editor top_k 40 on the same items [95% bootstrap CI].", ""]
+           f"own-repo-v2: the first `n` items (file order) of a seeded {EDITOR_SAMPLE['ownrepo']}-item draw from 800 "
+           f"(seed {SEED}); suppression = no suggestion shown; raw-empty = server returned blank; EM strict. "
+           f"C (E18 abstain set): the first `n` of a seeded {EDITOR_SAMPLE['C']}-item draw from 300; unwanted = a "
+           "suggestion shown. Δ vs editor top_k 40 on the same items [95% bootstrap CI].", ""]
     js["editor"] = {}
     names = sorted(p.name for p in (OUT / "editor").glob("*")) if (OUT / "editor").exists() else []
     out += ["| Model | Set | Mode | n | suppression | Δ supp. vs k40 | raw-empty | EM strict | Δ EM vs k40 | unwanted (C) | Δ unwanted vs k40 | loops | mean tokens |",
@@ -729,6 +733,29 @@ def table_editor(js: dict) -> list[str]:
                                                   "sampler": len(silent) - model_s}
             out.append(f"| {name} | {m} | {len(silent)}/{len(common)} | {model_s} | {len(silent) - model_s} | "
                        f"{sum(not am[i]['raw_nonempty'] for i in common)}/{len(common)} |")
+    # what the extra suggestions are worth: items silent at top_k 40 that another mode shows
+    from tercel.eval.ownrepo_common import normalize
+
+    def first_line_ok(r: dict) -> bool:
+        if not r["shown_nonempty"] or r.get("target") is None:
+            return False
+        return normalize(r["shown"]).split("\n")[0] == normalize(r["target"]).split("\n")[0]
+
+    out += ["", "Own-repo items with no suggestion at top_k 40 that another mode shows: strict EM and first-line match "
+            "(first line of the normalised suggestion = first line of the normalised target).", "",
+            "| Model | Mode | newly shown | EM | first line matches |", "| --- | --- | --- | --- | --- |"]
+    for name in names:
+        k40 = {r["id"]: r for r in read_jsonl(OUT / "editor" / name / "ownrepo" / "items-editor.jsonl")}
+        shown = [r for r in k40.values() if r["shown_nonempty"]]
+        out.append(f"| {name} | editor (all shown at top_k 40, for reference) | {len(shown)} | "
+                   f"{sum(bool(r.get('em_strict')) for r in shown)} | {sum(first_line_ok(r) for r in shown)} |")
+        for m in ("editor-k10", "editor-k3", "argmax"):
+            rows = {r["id"]: r for r in read_jsonl(OUT / "editor" / name / "ownrepo" / f"items-{m}.jsonl")}
+            new = [i for i in sorted(rows.keys() & k40.keys()) if not k40[i]["shown_nonempty"] and rows[i]["shown_nonempty"]]
+            em = sum(bool(rows[i].get("em_strict")) for i in new)
+            fl = sum(first_line_ok(rows[i]) for i in new)
+            js["editor"][f"{name}/newly_shown/{m}"] = {"n": len(new), "em": em, "first_line": fl}
+            out.append(f"| {name} | {m} | {len(new)} | {em} | {fl} |")
     # agreement of the first (uncached) mode with the saved runs
     out += ["", "Editor top_k 40 here vs the saved own-repo / E18 C run (identical `content`):", "",
             "| Run | Set | n | identical | saved source |", "| --- | --- | --- | --- | --- |"]
