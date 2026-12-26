@@ -510,6 +510,33 @@ def test_dense_objective_equals_manual(root: Path, ld_positions: str, ctx_weight
     assert int(stats["sel"].sum()) == (n_real if ld_positions == "real" or ctx_weight > 0 else n_mid)
 
 
+@pytest.mark.parametrize("ld_positions,ctx_weight,ld_ctx_weight",
+                         [("loss", 0.0, 1.0), ("loss", 0.2, 0.0), ("loss", 0.2, 1.0), ("real", 0.0, 0.0)])
+def test_dense_step_weights_equal_manual(root: Path, ld_positions: str, ctx_weight: float, ld_ctx_weight: float):
+    """The trainer's step loss = CE_mid + ctx_weight·CE_ctx + LD, LD = LD_mid + w·LD_ctx (w = ld_ctx_weight if set,
+    else ctx_weight) or the mean over all REAL positions; each term a mean over its own positions."""
+    tr = DistillTrainer(cfg_for(root, f"step-{ld_positions}-{ctx_weight}-{ld_ctx_weight}", ld_positions=ld_positions,
+                                ctx_weight=ctx_weight, ld_ctx_weight=ld_ctx_weight, gamma=0.0, tau=1.0), root=root)
+    assert tr.cfg.dense
+    tr.model.eval()
+    b = stack_rows([tr.train_rows.row(0)])
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        ce, kl, mid = _manual_terms(tr.model, tr.teacher, b, 1.0)
+    w = ld_ctx_weight if ld_ctx_weight > 0 else ctx_weight
+    ld = kl.mean() if ld_positions == "real" else kl[mid].mean() + w * kl[~mid].mean()
+    want = ce[mid].mean() + ctx_weight * ce[~mid].mean() + ld
+    got = tr._dense_losses([b])
+    assert got["loss"] == pytest.approx(float(want), rel=1e-4)
+    assert got["ld"] == pytest.approx(float(kl[mid].mean()), rel=1e-4)
+    assert got["ld_ctx"] == pytest.approx(float(kl[~mid].mean()), rel=1e-4)
+    assert got["n_real"] == mid.numel() and got["n_targets"] == int(mid.sum())
+
+
+def test_ld_ctx_weight_needs_loss_positions(root: Path):
+    with pytest.raises(SystemExit, match="ld_ctx_weight"):
+        DistillTrainer(cfg_for(root, "bad-ldctx", ld_positions="real", ld_ctx_weight=1.0), root=root)
+
+
 def test_dense_training_logs_and_resumes_exactly(root: Path):
     kw = dict(ld_positions="real", ctx_weight=0.2, subln_init="calibrated", tau=1.0, lr=1e-2,
               total_tokens=STEP_TOKENS * 40, ckpt_every_tokens=STEP_TOKENS * 15)
@@ -565,8 +592,8 @@ def test_e20_configs():
     tau1 = Config.load(ROOT / "configs" / "train_e20_tau1.toml")
     assert tau1.fingerprint() == "4fc067ea9e09e5ab7b02d286864cc6e7a167d472b7a61235b609432a35c7b2ff"
     assert not tau1.dense and tau1.subln_init == "one"
-    want = {"ldreal": {"ld_positions": "real"}, "ldreal_ctx02": {"ld_positions": "real", "ctx_weight": 0.2},
-            "subln": {"subln_init": "calibrated"}}
+    want = {"ldreal": {"ld_ctx_weight": 1.0}, "ctx02": {"ctx_weight": 0.2}, "subln": {"subln_init": "calibrated"}}
+    assert not (ROOT / "configs" / "train_e20_ldreal_ctx02.toml").exists()
     for arm, fields_ in want.items():
         c = Config.load(ROOT / "configs" / f"train_e20_{arm}.toml")
         a, b = asdict(tau1), asdict(c)

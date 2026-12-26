@@ -123,6 +123,9 @@ class Config:
     # E20/D041 arm C: context positions (REAL but not LOSS) also get CE, and LD when ld_positions = "loss", at this
     # weight; middle and context terms are each normalised by their own counts. 0 = off.
     ctx_weight: float = 0.0
+    # E20 (D049): LD = LD_mid + ld_ctx_weight·LD_ctx (each a mean over its own positions; CE still follows
+    # ctx_weight). When > 0 it replaces ctx_weight as the LD context weight; needs ld_positions = "loss". 0 = off.
+    ld_ctx_weight: float = 0.0
     # SubLN weight at surgery: "one" (default) or "calibrated" = per layer, the mean per-token RMS of the FP input it
     # normalises, measured on `subln_calib_rows` seeded train rows (ternary-convergence.md M3).
     subln_init: str = "one"
@@ -133,14 +136,19 @@ class Config:
                       "gguf_args", "branch_marks_tokens")
     # fields added after E07: in the fingerprint only when set, so E07/E08 states keep their fingerprints
     LATE_DEFAULTS = {"schedule": "cosine", "decay_tokens": 0, "init_state": "", "ld_positions": "loss",
-                     "ctx_weight": 0.0, "subln_init": "one", "subln_calib_rows": 8}
+                     "ctx_weight": 0.0, "ld_ctx_weight": 0.0, "subln_init": "one", "subln_calib_rows": 8}
     # what a cooldown branch may change relative to the run whose mark it starts from
     BRANCH_FREE = ("name", "total_tokens", "decay_tokens", "ckpt_every_tokens", "init_state")
 
     @property
     def dense(self) -> bool:
         """True when CE/LD cover more than the LOSS targets (the per-position weighted loss path)."""
-        return self.ld_positions == "real" or self.ctx_weight > 0
+        return self.ld_positions == "real" or self.ctx_weight > 0 or self.ld_ctx_weight > 0
+
+    @property
+    def ld_context_weight(self) -> float:
+        """Weight of LD on context positions when ld_positions = "loss"."""
+        return self.ld_ctx_weight if self.ld_ctx_weight > 0 else self.ctx_weight
 
     @classmethod
     def load(cls, path: str | Path) -> "Config":
@@ -329,9 +337,10 @@ class DistillTrainer(Trainer):
                        "teacher": model_record(self.teacher_dir, root) if self.teacher_dir else None}
 
         if (cfg.ld_positions not in ("loss", "real") or cfg.subln_init not in ("one", "calibrated")
-                or cfg.ctx_weight < 0):
-            raise SystemExit(f"bad ld_positions {cfg.ld_positions!r}, subln_init {cfg.subln_init!r} or ctx_weight "
-                             f"{cfg.ctx_weight}")
+                or cfg.ctx_weight < 0 or cfg.ld_ctx_weight < 0
+                or (cfg.ld_positions == "real" and cfg.ld_ctx_weight > 0)):
+            raise SystemExit(f"bad ld_positions {cfg.ld_positions!r}, subln_init {cfg.subln_init!r}, ctx_weight "
+                             f"{cfg.ctx_weight} or ld_ctx_weight {cfg.ld_ctx_weight} (needs ld_positions 'loss')")
         self.train_rows = ShardRows(root / cfg.train_split, verify=cfg.verify_shards)
         student = Qwen2ForCausalLM.from_pretrained(self.base, dtype=torch.float32, attn_implementation=cfg.attn)
         scales = None
@@ -523,7 +532,8 @@ class DistillTrainer(Trainer):
         """Forward/backward of one step with `Config.dense`: the head runs on every REAL next-token position with a
         non-zero weight. Middle = LOSS targets, context = REAL positions that are not LOSS targets.
             CE = CE_mid + ctx_weight·CE_ctx
-            LD = LD over all REAL positions (ld_positions = "real")  or  LD_mid + ctx_weight·LD_ctx ("loss")
+            LD = LD over all REAL positions (ld_positions = "real")  or  LD_mid + w·LD_ctx ("loss"; w =
+                 `Config.ld_context_weight`: ld_ctx_weight if set, else ctx_weight)
         each term a mean over the step's own positions. Logged "ce"/"ld" stay the LOSS-target means (comparable with
         E07–E10); "ce_ctx", "ld_ctx", "ld_real" cover the rest."""
         cfg = self.cfg
@@ -538,7 +548,8 @@ class DistillTrainer(Trainer):
             b, mid, real = batches[i], mids[i], reals[i]
             ctx = real & ~mid
             per_mid = mid.float() / max(1, n_mid) + cfg.ctx_weight * ctx.float() / max(1, n_ctx)
-            kl_w = real.float() / max(1, n_real) if cfg.ld_positions == "real" else per_mid
+            kl_w = (real.float() / max(1, n_real) if cfg.ld_positions == "real"
+                    else mid.float() / max(1, n_mid) + cfg.ld_context_weight * ctx.float() / max(1, n_ctx))
             ws = window_start(b, cfg.ad_window, cfg.seed, self.step, i)
             ids = b.input_ids.to(self.dev, non_blocking=True)
             pos = b.position_ids.to(self.dev, non_blocking=True)

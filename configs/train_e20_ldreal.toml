@@ -1,6 +1,8 @@
-# E20 recipe repair, arm LD-real (D049; D041 E09 arm D at tau = 1). Identical to configs/train_e20_tau1.toml except
-# ld_positions = "real" (LD on every REAL next-token position of each example, a mean over those; CE stays on the LOSS
-# targets), name and out_dir. Control: E07 1e-4 (FIM val CE 4.544 at 50M) and the tau1 arm.
+# E20 recipe repair, arm LD-real (D049; D041 E09 arm D at tau = 1, middle and context normalised separately).
+# Identical to configs/train_e20_tau1.toml except ld_ctx_weight = 1.0, name and out_dir:
+#   LD = LD_mid + 1.0·LD_ctx, each a mean over its own positions (middle = LOSS targets, context = REAL but not LOSS,
+#   never the first token of the next example; sentinel targets included); CE stays on the LOSS targets.
+# Control: E07 1e-4 (FIM val CE 4.544 at 50M) and the tau1 arm.
 # uv run python -m tercel.train.distill configs/train_e20_ldreal.toml   (the trainer takes the GPU lock itself)
 [run]
 name = "e20-ldreal"
@@ -39,4 +41,4 @@ device = "cuda"
 verify_shards = true
 gguf = true
 gguf_args = ["--outtype", "tq2_0"]
-ld_positions = "real"
+ld_ctx_weight = 1.0
