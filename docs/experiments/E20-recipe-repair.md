@@ -39,6 +39,8 @@ Which fixes buy at least 2× token efficiency before any scale-up is sized?
 
 Amended 2026-12-26 before LR and LC ran. Distill's first LR config used one mean over all REAL positions. That cuts each middle position's LD weight to about 1/14 (93% of REAL positions are context), which confounds "more signal" with "less middle signal". Separate normalisation, as in the literature's T4 and D041 arm B, tests the intended question.
 
+Amended 2026-12-26 about 18:40, after LR's result and SI's 25M point, before CB ran: a 50M **combination arm CB** (`configs/train_e20_combo.toml`, LR + SI) runs before LC. It measures the interaction before committing 300M of GPU to a combination. The prediction: CB ≤ min(LR, SI) at 50M. The confirmation's recipe is chosen from {LR, SI, CB} by 50M FIM val CE.
+
 - **Decision rules:**
   - T1 wins if it beats the control by ≥ 0.1 FIM val CE (the E08 switch bar). LR, LC and SI all carry τ = 1, so they are judged against **T1** with the same 0.1 bar.
   - The best combination of winning arms then runs a **300M confirmation** with WSD decay, compared with E10's b250 branch at 300M (FIM val CE 2.644, fast SAFIM 2.73).
