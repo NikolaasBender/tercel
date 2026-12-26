@@ -721,4 +721,19 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Nick:** this answers his "what does the literature say, what can we lift". His choice of scale vs recipe stays open until E20 reports.
 - **Corrections:**
   - BitDistill's code is only in the unmerged PR microsoft/BitNet#382. The `tree/main/bitdistill` link cited in `literature/ad-layer.md` returns 404 and must be fixed.
-  - E10's own SubLN/τ choices followed BitDistill (D0xx in student.md) and were reasonable defaults; they were not checked against the LLM temperature sweeps.
+  - E10's SubLN init and τ followed BitDistill as written in `docs/student.md`. No decision record covers them, and they were never checked against the LLM temperature sweeps.
+
+## D050 E21: deploy sampler unchanged; SKD shelved; paired comparisons on one backend
+
+- **Date:** 2026-12-26, about 15:00 EST ([E21](experiments/E21-decode-checks.md), `runs/e21/report.md`)
+- **Findings:**
+  - **No decode setting helps the student.** Truncation, DRY and repeat penalty all leave the score unchanged or lower; DRY and the penalty hurt teacher and stock.
+  - **Silence:** own-repo suppression of about 30% is 6.5% model silence and 25% sampler silence. The suppressed suggestions are wrong anyway.
+  - **Loops:** the teacher endorses the student's loop entries (1/128 outside its top 25), and the student drifts from token 1.
+  - **Backends differ:** stock Q4_K_M raw outputs differ between CUDA and CPU on about 1/3 of fast-SAFIM block items (198/300 match); the teacher matches 287/300.
+- **Decisions:**
+  - The deployed llama.vscode / llama-server sampler stays at its defaults: no DRY, no repeat penalty, editor top_k unchanged.
+  - Teacher-vetoed on-policy distillation (SKD) is shelved. The effort goes to the off-policy recipe fixes (E20).
+  - From now on, every paired quality comparison runs both models on **the same backend**.
+    - **Ship-gating evals (E12)** run on CPU, the deployment target.
+    - **Earlier comparisons stand as recorded:** teacher-vs-student pairs barely move (teacher 287/300 match), but stock comparisons that mixed backends need re-running on CPU before the paper cites them. Which tables mixed backends is to be audited before E12.
