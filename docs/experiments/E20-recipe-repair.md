@@ -89,4 +89,16 @@ Amended 2026-12-26 about 23:00, after CB's 50M result and before the confirmatio
 
 - **Adoption rule (≤ 2.49): passes.** The gap to the teacher (0.778) is 0.84, against E10's 1.87 at 300M.
 - The trainer started before val top1 logging existed, so its val rows have no top1.
-- The 200M, 250M and 300M exports are screened by the E23 driver. Fast SAFIM at 300M (the D051 ≥ 10 bar) is running on CPU.
+- **Fast SAFIM infill at 300M** (TQ2_0, fork CPU, 4 threads; paired against CPU references, D050):
+
+| Split | n | 300M confirmation | Teacher-v1 (CPU) | Δ [95% CI] | E10 300M | Δ vs E10 [95% CI] |
+| --- | --- | --- | --- | --- | --- | --- |
+| block | 300 | 6.33 | 30.00 | −23.67 [−28.74, −18.59] | 2.00 | +4.33 [+1.52, +7.14] |
+| control | 300 | 13.00 | 42.33 | −29.33 [−35.34, −23.33] | 2.00 | +11.00 [+7.11, +14.89] |
+| api | 310 | 17.42 | 56.13 | −38.71 [−44.64, −32.78] | 4.19 | +13.23 [+8.86, +17.59] |
+| block_v2 | 150 | 11.33 | 40.00 | −28.67 [−36.61, −20.73] | 4.00 | +7.33 [+2.39, +12.27] |
+| **avg(b,c,a)** | 910 | **12.25** | 42.82 | **−30.57 [−33.85, −27.29]** | 2.73 | **+9.52 [+7.36, +11.68]** |
+
+- **The D051 scale-up bar (fast SAFIM ≥ 10) passes: 12.25.** That is 4.5× E10's 300M score on the same data and schedule.
+  - E22's top1-based expectation (about 4.4, from the 150M stable export) was too low. The decay phase moved the argmax far more than the stable curve suggested; the 300M top1 screen is pending.
+- Compare tables: `runs/e20/evals/compare-confirm300-vs-{teacher-cpu,e10-300M}.md`.

@@ -776,3 +776,17 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - Full fast SAFIM runs on an export only when its TF top1 beats the best measured student with an interval above 0, or at decision points.
   - E23 tests RKL, SRKL, τ = 0.5 and CE weight as 50M decay branches from the confirmation's 250M mark, judged by TF top1.
   - D051's SAFIM ≥ 10 bar for scale-up sizing stands. [INFERENCE] by top1, the confirmation at 300M will be well under it.
+
+## D053 E20 confirmation adopted: recipe CB clears both bars at 300M; a scale-up may now be sized (Nick decides spend)
+
+- **Date:** 2026-12-27, evening ([E20](experiments/E20-recipe-repair.md))
+- **Result at 300M** (same data and WSD path as E10):
+  - FIM val CE **1.622** vs E10 2.644, which passes the adoption rule ≤ 2.49.
+  - Fast SAFIM avg(b,c,a) **12.25** vs E10 2.73 (+9.52 [+7.36, +11.68]), which passes D051's ≥ 10 bar.
+  - Teacher-v1 on the same CPU backend: 42.82 (gap −30.57 [−33.85, −27.29]).
+- **Decisions:**
+  - **CB becomes the default distillation recipe:** τ = 1, calibrated SubLN init, LD on context positions separately normalised, AD layer 23, lr 1e-4 WSD.
+  - E23 (objective arms from the 250M mark) continues unchanged. Its winner, if any, is folded into the scale-up recipe.
+  - **Scale-up sizing is now allowed by D049/D051.** Cloud spend still needs Nick (his cap is $0 without asking).
+  - Until Nick decides, the 3090 runs E23 (about 14 h).
+- **Calibration note:** E22's top1 screen at the 150M *stable* export underpredicted the decayed 300M result. Stable-phase screens must not be read as decayed-model predictions.
