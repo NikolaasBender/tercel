@@ -737,3 +737,27 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - From now on, every paired quality comparison runs both models on **the same backend**.
     - **Ship-gating evals (E12)** run on CPU, the deployment target.
     - **Earlier comparisons stand as recorded:** teacher-vs-student pairs barely move (teacher 287/300 match), but stock comparisons that mixed backends need re-running on CPU before the paper cites them. Which tables mixed backends is to be audited before E12.
+
+## D051 E20: calibrated SubLN plus context LD (recipe CB) goes to a 300M confirmation; the scale-up also needs a SAFIM bar
+
+- **Date:** 2026-12-26, about 23:00 EST ([E20](experiments/E20-recipe-repair.md))
+- **50M results** (FIM val CE; control 4.544):
+
+| Arm | FIM val CE |
+| --- | --- |
+| T1 (τ = 1) | 4.468 |
+| LR (context LD, separately normalised) | 3.465 |
+| SI (calibrated SubLN) | 2.332 |
+| CB (LR + SI) | **1.998** |
+
+  - The largest single cause of E10's slow progress was the function-breaking SubLN init: SI's step 0 is 13.85 vs 16.84.
+  - SI at 50M is already below E10's 600M decayed point, 2.491.
+- **But the task score didn't follow:** SI's fast SAFIM is 1.66, against E10 600M's 4.40. Outputs are well-formed but wrong. Val CE and task accuracy are decoupled in this range.
+- **Decision:**
+  - The 300M confirmation of CB runs on E10's data and schedule (`configs/train_e20_confirm.toml`, started about 23:00).
+  - LC is dropped.
+  - **Adoption rule as pre-registered:** ≤ 2.49 FIM val CE.
+  - **New bar for any scale-up sizing:** fast SAFIM ≥ 10 at 300M. Otherwise, diagnose the CE-to-task gap first.
+    - Candidate checks: per-token CE on hard vs easy tokens; teacher-forced first-line accuracy; whether the parity drift (SI smoke KL 0.0087) grows.
+- **Process slip:** the parent killed the E20 queue shell to stop LC. That also killed CB's trainer during its final save, losing the 50M export and state. Its val result had already been written.
+  - Rule from now on: stop queues with a flag file the loop checks, never by killing the parent shell of a running trainer.

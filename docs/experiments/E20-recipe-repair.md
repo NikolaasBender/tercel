@@ -41,6 +41,13 @@ Amended 2026-12-26 before LR and LC ran. Distill's first LR config used one mean
 
 Amended 2026-12-26 about 18:40, after LR's result and SI's 25M point, before CB ran: a 50M **combination arm CB** (`configs/train_e20_combo.toml`, LR + SI) runs before LC. It measures the interaction before committing 300M of GPU to a combination. The prediction: CB ≤ min(LR, SI) at 50M. The confirmation's recipe is chosen from {LR, SI, CB} by 50M FIM val CE.
 
+Amended 2026-12-26 about 23:00, after CB's 50M result and before the confirmation ran:
+- **LC is dropped.** It sits on the old SubLN init, so it would answer a question about a recipe we no longer use. Context CE on top of CB is a later, optional arm.
+- **Confirmation recipe:** CB (`configs/train_e20_confirm.toml`): 300M from scratch on `distill-v2`, the same WSD path as E10's b250 point. It validates and exports every 50M.
+- **Adoption rule unchanged:** ≤ 2.49 FIM val CE at 300M. It is now expected to pass easily (CB is at 1.998 at 50M).
+- **Added because SI showed val CE and SAFIM decoupled:** sizing a **scale-up** additionally needs fast SAFIM avg(b,c,a) ≥ 10 at 300M (E10's 600M stop threshold). Otherwise the next step is a diagnosis of why CE gains don't reach the task, not more tokens.
+  - Prediction: SAFIM at 300M stays below 10, with FIM val CE about 1.6–1.8. [INFERENCE] The 300M result is hard to call.
+
 - **Decision rules:**
   - T1 wins if it beats the control by ≥ 0.1 FIM val CE (the E08 switch bar). LR, LC and SI all carry τ = 1, so they are judged against **T1** with the same 0.1 bar.
   - The best combination of winning arms then runs a **300M confirmation** with WSD decay, compared with E10's b250 branch at 300M (FIM val CE 2.644, fast SAFIM 2.73).
@@ -56,7 +63,8 @@ Amended 2026-12-26 about 18:40, after LR's result and SI's 25M point, before CB 
 | --- | --- | --- | --- | --- | --- |
 | T1 | 4.468 | 4.441 | −0.076 | 6.5k → 3.7k (CPU contention from E21 late in the run) | Below the 0.1 bar, so **not a win by rule**. The ≤ 4.44 prediction missed. At 25M: 5.136 vs 5.194 |
 | LR | 3.465 | 3.391 | −1.079 (**−1.003 vs T1**) | about 4.9–5.2k (+25% step time vs T1's 6.5k start) | **Win**: beats T1 by 1.0, five times the predicted ≥ 0.2. At 25M: 4.538, already level with the control's 50M value |
-| LC | | | | | |
+| LC | — | — | — | — | Dropped (amendment above) |
+| CB | **1.998** | 2.053 | −2.546 (−2.470 vs T1; −0.334 vs SI) | about 5.0–5.3k | **Win**, prediction CB ≤ min(LR, SI) met. At 25M: 2.457. The 50M export and state were lost: the parent killed the queue shell during the final save. Val at 50M is recorded; the 25M export exists |
 | SI | 2.332 | 2.378 | −2.212 (**−2.136 vs T1**) | about 6.9k (no extra cost) | **Win**, both predictions met (step 0: 13.853 < 16.8). At 25M: 2.994. At 50M it is already below E10's 600M decayed point (2.491; v2 data, same val split) |
 
 **SI 50M screens** (CPU fork, 4 threads, alongside training):
