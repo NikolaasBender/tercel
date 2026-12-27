@@ -761,3 +761,18 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
     - Candidate checks: per-token CE on hard vs easy tokens; teacher-forced first-line accuracy; whether the parity drift (SI smoke KL 0.0087) grows.
 - **Process slip:** the parent killed the E20 queue shell to stop LC. That also killed CB's trainer during its final save, losing the 50M export and state. Its val result had already been written.
   - Rule from now on: stop queues with a flag file the loop checks, never by killing the parent shell of a running trainer.
+
+## D052 Screen students on teacher-forced argmax accuracy, not val CE; E23 tests mode-seeking objectives
+
+- **Date:** 2026-12-27 ([E22](experiments/E22-ce-task-gap.md))
+- **Findings:**
+  - **Argmax accuracy predicts SAFIM, CE doesn't:** argmax-based teacher-forced proxies (top1, first-content-token top1, prefix run) order the measured students as SAFIM does. Mean CE, KL and entropy get the order wrong.
+  - **E20's τ = 1 forward-KL recipe makes the student hedge:** it is wrong more often but by about 1 nat less per miss.
+  - **The confirmation's real gain is smaller:** at 150M it ties E10 600M on SAFIM-TF top1, about 4× token efficiency in task-relevant terms, not the about 12× CE suggests.
+  - **Validity:** greedy llama.cpp output follows the TF argmax chain on 99%+ of items, so these proxies are close statements about deployed output.
+- **Decisions:**
+  - Recipe and checkpoint screens use SAFIM-TF top1 (`tercel.eval.ce_breakdown screen`) as the primary cheap metric. Val CE stays as a diagnostic.
+  - The trainer logs val top1, implemented by Distill.
+  - Full fast SAFIM runs on an export only when its TF top1 beats the best measured student with an interval above 0, or at decision points.
+  - E23 tests RKL, SRKL, τ = 0.5 and CE weight as 50M decay branches from the confirmation's 250M mark, judged by TF top1.
+  - D051's SAFIM ≥ 10 bar for scale-up sizing stands. [INFERENCE] by top1, the confirmation at 300M will be well under it.
