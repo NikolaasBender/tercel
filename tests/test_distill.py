@@ -599,3 +599,186 @@ def test_e20_configs():
         a, b = asdict(tau1), asdict(c)
         assert {k for k in a if a[k] != b[k]} == {"name", "out_dir", *fields_}, arm
         assert all(b[k] == v for k, v in fields_.items()) and c.out_dir == f"runs/e20/{arm}"
+
+
+def test_snapshot_mark_copies_a_complete_save_only(root: Path):
+    """snapshot_mark waits for a complete save at the step (no state.tmp / state.old), copies it like the trainer's own
+    marks (a branch can start from it), refuses a save that is already past the step."""
+    import shutil
+
+    from tercel.train.snapshot_mark import complete_save_step, main as snap
+
+    T = STEP_TOKENS
+    kw = dict(schedule="wsd", total_tokens=T * 12, decay_tokens=T * 2, min_lr_ratio=0.0, ckpt_every_tokens=T * 4)
+    DistillTrainer(cfg_for(root, "snap-src", **kw), root=root).run(T * 4)  # periodic save at step 4, no marks
+    run = root / "snap-src"
+    assert complete_save_step(run) == 4
+    (run / "state.tmp").mkdir()
+    assert complete_save_step(run) is None  # a save in progress
+    shutil.rmtree(run / "state.tmp")
+    snap([str(run), "--step", "4", "--poll", "0.01"])
+    mark = run / "marks" / "step00004-0M"
+    assert (mark / "SHA256SUMS").exists() and not (run / "marks" / "step00004-0M.tmp").exists()
+    assert sorted(p.name for p in mark.iterdir()) == sorted([*(p.name for p in (run / "state").iterdir()), "SHA256SUMS"])
+    br = DistillTrainer(cfg_for(root, "snap-br", **dict(kw, total_tokens=T * 6, decay_tokens=T * 2,
+                                                         init_state="snap-src/marks/step00004-0M")), root=root)
+    assert br.step == 4
+    with pytest.raises(SystemExit, match="missed"):
+        snap([str(run), "--step", "3", "--poll", "0.01"])
+
+
+# --------------------------------------------------------------------------- E23: val top1, LD divergences, loss branches
+
+
+def _div_ref(zs, zt, tau, kind, a):
+    lq, lp = torch.log_softmax(zs / tau, -1), torch.log_softmax(zt / tau, -1)
+    q, p = lq.exp(), lp.exp()
+    if kind == "fkl":
+        return (p * (lp - lq)).sum(-1)
+    if kind == "rkl":
+        return (q * (lq - lp)).sum(-1)
+    if kind == "skl":
+        return (p * (lp - torch.log(a * p + (1 - a) * q))).sum(-1)
+    return (q * (lq - torch.log(a * q + (1 - a) * p))).sum(-1)  # srkl
+
+
+@pytest.mark.parametrize("kind,skew", [("rkl", 0.1), ("skl", 0.1), ("srkl", 0.1), ("skl", 0.3), ("srkl", 0.3)])
+def test_ld_kinds_match_reference(kind: str, skew: float):
+    """The fused weighted head's D and its gradients equal the full-logit reference for every divergence (DistiLLM's
+    SKL = KL(p || a·p + (1−a)·q), SRKL = KL(q || a·q + (1−a)·p))."""
+    from tercel.student.losses import fused_weighted_ce_kl
+
+    torch.manual_seed(1)
+    n, d, v, tau, lam = 29, 16, 50, 1.5, 0.8
+    h_s = torch.randn(n, d, requires_grad=True)
+    w_s = torch.randn(v, d, requires_grad=True)
+    h_t, w_t = torch.randn(n, d), torch.randn(v, d)
+    labels = torch.randint(0, v, (n,))
+    ce_w = torch.rand(n) / n
+    kl_w = torch.rand(n) / n
+    stats: dict = {}
+    got = fused_weighted_ce_kl(h_s, w_s, labels, ce_w, kl_w, h_t, w_t, lam=lam, tau=tau, chunk=8,
+                               compute_dtype=torch.float32, stats=stats, kind=kind, skew=skew)
+    gh, gw = torch.autograd.grad(got, (h_s, w_s))
+    zs = h_s @ w_s.T
+    div = _div_ref(zs, h_t @ w_t.T, tau, kind, skew)
+    ref = (torch.nn.functional.cross_entropy(zs, labels, reduction="none") * ce_w).sum() + lam * (div * kl_w).sum()
+    rh, rw = torch.autograd.grad(ref, (h_s, w_s))
+    torch.testing.assert_close(got, ref, rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(stats["kl_pos"], div.detach(), rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(gh, rh, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(gw, rw, rtol=1e-4, atol=1e-6)
+
+
+def test_skew_zero_reduces_to_plain_kls():
+    from tercel.student.losses import fused_weighted_ce_kl
+
+    torch.manual_seed(2)
+    h_s, w_s, h_t, w_t = torch.randn(9, 8), torch.randn(20, 8), torch.randn(9, 8), torch.randn(20, 8)
+    y, w = torch.randint(0, 20, (9,)), torch.full((9,), 1 / 9)
+
+    def f(kind, skew):
+        return fused_weighted_ce_kl(h_s, w_s, y, w, w, h_t, w_t, tau=1.0, chunk=4, compute_dtype=torch.float32,
+                                    kind=kind, skew=skew)
+
+    torch.testing.assert_close(f("skl", 0.0), f("fkl", 0.1), rtol=1e-6, atol=1e-7)
+    torch.testing.assert_close(f("srkl", 0.0), f("rkl", 0.1), rtol=1e-6, atol=1e-7)
+
+
+def test_ld_kind_step_equals_manual(root: Path):
+    """A non-fkl run takes the weighted path even with LD on the LOSS targets only; the step loss is CE_mid + D_mid
+    (+ D_ctx with ld_ctx_weight), D = srkl."""
+    for ld_ctx in (0.0, 1.0):
+        tr = DistillTrainer(cfg_for(root, f"srkl-{ld_ctx}", ld_kind="srkl", ld_skew=0.1, ld_ctx_weight=ld_ctx,
+                                    gamma=0.0, tau=1.0), root=root)
+        assert tr.cfg.dense
+        tr.model.eval()
+        b = stack_rows([tr.train_rows.row(0)])
+        from tercel.train.distill import hidden
+
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            zs = (hidden(tr.model, b.input_ids, b.position_ids)[0].bfloat16() @ tr.model.lm_head.weight.bfloat16().T)
+            zt = (hidden(tr.teacher, b.input_ids, b.position_ids)[0].bfloat16() @
+                  tr.teacher.lm_head.weight.bfloat16().T)
+        zs, zt = zs.float(), zt.float()
+        real = b.real_labels[0] != IGNORE
+        mid = (b.labels[0] != IGNORE)[real]
+        div = _div_ref(zs[real], zt[real], 1.0, "srkl", 0.1)
+        ce = torch.nn.functional.cross_entropy(zs[real], b.real_labels[0][real], reduction="none")
+        want = ce[mid].mean() + div[mid].mean() + ld_ctx * div[~mid].mean()
+        got = tr._dense_losses([b])
+        assert got["loss"] == pytest.approx(float(want), rel=1e-4)
+        assert got["ld"] == pytest.approx(float(div[mid].mean()), rel=1e-4)
+
+
+def test_validation_logs_argmax_accuracy(root: Path):
+    tr = DistillTrainer(cfg_for(root, "val-top1", val_rows=5, val_micro_batch=2), root=root)
+    v = tr.validate()
+    from tercel.train.distill import hidden
+
+    hits = {"fim": 0, "l2r": 0}
+    n = {"fim": 0, "l2r": 0}
+    tr.model.eval()
+    for k in range(5):
+        b = stack_rows([tr._val_rows.row(k)])
+        with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+            h = hidden(tr.model, b.input_ids, b.position_ids)[0]
+        sel = b.labels[0] != IGNORE
+        z = (h[sel].bfloat16() @ tr.model.lm_head.weight.bfloat16().T).float()
+        ok, l2r = z.argmax(-1) == b.labels[0][sel], b.l2r[0][sel]
+        hits["fim"] += int(ok[~l2r].sum())
+        hits["l2r"] += int(ok[l2r].sum())
+        n["fim"] += int((~l2r).sum())
+        n["l2r"] += int(l2r.sum())
+    assert v["val_top1_fim"] == pytest.approx(hits["fim"] / n["fim"])
+    assert v["val_top1_l2r"] == pytest.approx(hits["l2r"] / n["l2r"])
+    assert v["val_top1_all"] == pytest.approx((hits["fim"] + hits["l2r"]) / (n["fim"] + n["l2r"]))
+    assert v["val_n_fim"] == n["fim"]
+
+
+def test_branch_may_change_loss_fields_only(root: Path):
+    T = STEP_TOKENS
+    kw = dict(schedule="wsd", total_tokens=T * 12, decay_tokens=T * 2, min_lr_ratio=0.0, ld_ctx_weight=1.0, tau=1.0)
+    DistillTrainer(cfg_for(root, "loss-src", branch_marks_tokens=[T * 4], **kw), root=root).run(T * 4)
+    br_kw = dict(kw, total_tokens=T * 6, decay_tokens=T * 2, init_state="loss-src/marks/step00004-0M")
+    for name, change in (("rkl", {"ld_kind": "rkl"}), ("srkl", {"ld_kind": "srkl", "ld_skew": 0.2}),
+                         ("tau", {"tau": 0.5}), ("lam", {"lam": 0.5})):
+        br = DistillTrainer(cfg_for(root, f"loss-br-{name}", **{**br_kw, **change}), root=root)
+        assert br.step == 4
+    br.run()
+    assert br.step == 6
+    with pytest.raises(SystemExit, match="differs from its source"):
+        DistillTrainer(cfg_for(root, "loss-br-bad", **{**br_kw, "ad_window": 8}), root=root)
+
+
+def test_e23_configs_branch_from_the_confirmation_250m_save():
+    """E23 arms: branches of train_e20_confirm.toml from its 250M periodic save (step 15260 = 5 × 3,052), which the
+    trainer's branch checks accept: only branch / loss fields differ, the LR equals the confirmation's at every earlier
+    step, and the decay starts at the mark."""
+    from dataclasses import asdict
+
+    from tercel.train.distill import mark_name
+
+    tps = 4 * 4096
+    src = Config.load(ROOT / "configs" / "train_e20_confirm.toml")
+    n_src = math.ceil(src.total_tokens / tps)
+    mark = 5 * round(src.ckpt_every_tokens / tps)
+    assert mark == 15260 and mark_name(mark, tps) == "step15260-250M"
+    assert wsd_decay_start(src, n_src, tps) == 15259  # the confirmation's own decay
+    # new fields at their defaults keep the running confirmation's fingerprint (its state/trainer.json: bc317a64…)
+    assert src.fingerprint() == "bc317a64201012924eb2254ef5eb8712ebd4ea4774671c52ddea259e77f39e92"
+    want = {"rkl": {"ld_kind": "rkl"}, "srkl": {"ld_kind": "srkl", "ld_skew": 0.1}, "tau05": {"tau": 0.5},
+            "ce2": {"lam": 0.5}, "ctrl": {}}
+    for arm, loss in want.items():
+        c = Config.load(ROOT / "configs" / f"train_e23_{arm}.toml")
+        a, b = asdict(src), asdict(c)
+        diff = {k for k in a if a[k] != b[k]}
+        changed = {k for k, v in loss.items() if a[k] != v}  # ld_skew 0.1 is also the default
+        assert diff == {"name", "out_dir", "init_state", "ckpt_every_tokens", "total_tokens", "decay_tokens", *changed}
+        assert diff <= set(Config.NOT_TRAJECTORY + Config.BRANCH_FREE + Config.BRANCH_LOSS_FREE)
+        assert all(b[k] == v for k, v in loss.items())
+        assert c.out_dir == f"runs/e23/{arm}" and c.init_state == f"runs/e20/confirm/marks/{mark_name(mark, tps)}"
+        n = math.ceil(c.total_tokens / tps)
+        assert wsd_decay_start(c, n, tps) == mark and n - mark == 3052  # the next 50.0M tokens
+        assert all(schedule_lr(c, s, n, tps) == schedule_lr(src, s, n_src, tps) for s in range(mark))
+        assert c.ckpt_every_tokens > c.total_tokens  # export at the end only

@@ -119,6 +119,12 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def val_line(v: dict) -> str:
+    """One-line summary of a `validate()` record: CE and teacher-forced argmax accuracy, all / FIM / L2R."""
+    return (f"ce {v['val_ce_all']:.4f} (fim {v['val_ce_fim']:.4f}, l2r {v['val_ce_l2r']:.4f}), "
+            f"top1 {v['val_top1_all']:.4f} (fim {v['val_top1_fim']:.4f}, l2r {v['val_top1_l2r']:.4f})")
+
+
 def git_head() -> str:
     try:
         sha = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
@@ -297,6 +303,7 @@ class Trainer:
         self.model.eval()
         w = self.model.lm_head.weight.to(torch.bfloat16)
         sums = {"all": 0.0, "fim": 0.0, "l2r": 0.0}
+        hits = {"all": 0, "fim": 0, "l2r": 0}
         counts = {"all": 0, "fim": 0, "l2r": 0}
         t0 = time.perf_counter()
         for i in range(0, n_rows, cfg.val_micro_batch):
@@ -306,12 +313,17 @@ class Trainer:
             sel = labels != IGNORE
             hs, ys, l2r = h[sel], labels[sel], b.l2r.to(self.dev)[sel]
             ce = torch.empty(ys.shape[0], dtype=torch.float32, device=self.dev)
+            top1 = torch.empty(ys.shape[0], dtype=torch.bool, device=self.dev)
             for a in range(0, ys.shape[0], cfg.chunk):
                 z = (hs[a : a + cfg.chunk].to(torch.bfloat16) @ w.T).float()
                 ce[a : a + cfg.chunk] = torch.nn.functional.cross_entropy(z, ys[a : a + cfg.chunk], reduction="none")
+                top1[a : a + cfg.chunk] = z.argmax(-1) == ys[a : a + cfg.chunk]  # teacher-forced argmax accuracy
             sums["all"] += float(ce.sum())
             sums["l2r"] += float(ce[l2r].sum())
             sums["fim"] += float(ce[~l2r].sum())
+            hits["all"] += int(top1.sum())
+            hits["l2r"] += int(top1[l2r].sum())
+            hits["fim"] += int(top1[~l2r].sum())
             counts["all"] += int(ys.shape[0])
             counts["l2r"] += int(l2r.sum())
             counts["fim"] += int((~l2r).sum())
@@ -321,6 +333,8 @@ class Trainer:
         for k in sums:
             out[f"val_ce_{k}"] = sums[k] / max(1, counts[k])
             out[f"val_n_{k}"] = counts[k]
+        for k in hits:
+            out[f"val_top1_{k}"] = hits[k] / max(1, counts[k])
         return out
 
     # ---- checkpoint = val + state + export
@@ -329,8 +343,7 @@ class Trainer:
         v = self.validate()
         with (self.out / "val.jsonl").open("a") as f:
             f.write(json.dumps(v) + "\n")
-        print(f"val step {self.step}: ce {v['val_ce_all']:.4f} (fim {v['val_ce_fim']:.4f}, l2r {v['val_ce_l2r']:.4f})",
-              flush=True)
+        print(f"val step {self.step}: {val_line(v)}", flush=True)
         t0 = time.perf_counter()
         self.save_state()
         tokens = self.step * self.tokens_per_step
@@ -360,8 +373,7 @@ class Trainer:
             v = self.validate()
             with (self.out / "val.jsonl").open("a") as f:
                 f.write(json.dumps(v) + "\n")
-            print(f"val step 0: ce {v['val_ce_all']:.4f} (fim {v['val_ce_fim']:.4f}, l2r {v['val_ce_l2r']:.4f})",
-                  flush=True)
+            print(f"val step 0: {val_line(v)}", flush=True)
         status = "ok"
         log = (self.out / "train.jsonl").open("a")
         t_last = time.perf_counter()

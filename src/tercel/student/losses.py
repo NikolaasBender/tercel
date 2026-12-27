@@ -138,15 +138,46 @@ def reference_ce_kl(h_s, w_s, labels, h_t=None, w_t=None, lam=1.0, tau=5.0) -> t
     return ce + lam * kl
 
 
+LD_KINDS = ("fkl", "rkl", "skl", "srkl")
+
+
+def _divergence(log_pt: torch.Tensor, log_qs: torch.Tensor, kind: str, skew: float):
+    """(D [C], G [C,V]) for p = teacher, q = student at temperature tau (log-probabilities given), with
+    G = tau·dD/dz_s (the caller divides by tau). DistiLLM (Ko et al. 2024) skew divergences with a = skew:
+        rkl:  KL(q || p),                 G = q·(s − D),           s = log q − log p
+        skl:  KL(p || a·p + (1−a)·q),     G = (1−a)·(q·Σr − r),    r = p·q / m
+        srkl: KL(q || a·q + (1−a)·p),     G = q·(u − Σ q·u),       u = log q − log m − a·q/m
+    (fkl, KL(p || q), is handled in place by the caller.) skl at a = 0 is fkl and srkl at a = 0 is rkl."""
+    q = log_qs.exp()
+    if kind == "rkl":
+        s = log_qs - log_pt
+        d = (q * s).sum(-1)
+        return d, q.mul_(s.sub_(d.unsqueeze(-1)))
+    if kind == "skl":
+        log_m = torch.logaddexp(log_pt + math.log(skew), log_qs + math.log1p(-skew)) if skew > 0 else log_qs
+        d = (log_pt.exp() * (log_pt - log_m)).sum(-1)
+        r = (log_pt + log_qs - log_m).exp_()
+        return d, q.mul_(r.sum(-1, keepdim=True)).sub_(r).mul_(1 - skew)
+    if kind == "srkl":
+        log_m = torch.logaddexp(log_qs + math.log(skew), log_pt + math.log1p(-skew)) if skew > 0 else log_pt
+        u = log_qs - log_m
+        d = (q * u).sum(-1)
+        if skew > 0:
+            u.sub_((log_qs - log_m).exp_().mul_(skew))
+        return d, q.mul_(u.sub_((q * u).sum(-1, keepdim=True)))
+    raise ValueError(f"unknown ld_kind {kind!r}")
+
+
 class _FusedLMHeadWeightedCEKL(torch.autograd.Function):
     """Like `_FusedLMHeadCEKL`, but with a weight per position for each term: returns
-    sum_t ce_w[t]·CE_t + lam·sum_t kl_w[t]·KL_t (KL at temperature tau, teacher || student). The caller puts the
-    normalisation into the weights (e.g. 1/N_middle on middle positions, ctx_weight/N_context on context ones), so CE
-    and KL can cover different positions. Positions with ce_w = 0 may carry IGNORE labels. One chunk of logits alive at
-    a time; gradients computed in forward and rescaled in backward."""
+    sum_t ce_w[t]·CE_t + lam·sum_t kl_w[t]·D_t (D at temperature tau: forward KL(teacher || student) by default, or
+    `kind` rkl / skl / srkl, see `_divergence`). The caller puts the normalisation into the weights (e.g. 1/N_middle on
+    middle positions, ctx_weight/N_context on context ones), so CE and D can cover different positions. Positions with
+    ce_w = 0 may carry IGNORE labels. One chunk of logits alive at a time; gradients computed in forward and rescaled
+    in backward."""
 
     @staticmethod
-    def forward(ctx, h_s, w_s, h_t, w_t, labels, ce_w, kl_w, lam, tau, chunk, compute_dtype, stats):
+    def forward(ctx, h_s, w_s, h_t, w_t, labels, ce_w, kl_w, lam, tau, chunk, compute_dtype, stats, kind, skew):
         need_h, need_w = ctx.needs_input_grad[0], ctx.needs_input_grad[1]
         grad_h = torch.zeros_like(h_s) if need_h else None
         grad_w = torch.zeros(w_s.shape, dtype=torch.float32, device=w_s.device) if need_w else None
@@ -174,12 +205,19 @@ class _FusedLMHeadWeightedCEKL(torch.autograd.Function):
                 log_pt = torch.log_softmax(zt.div_(tau), dim=-1)
                 del zt
                 log_qs = torch.log_softmax(zs.div_(tau), dim=-1)
-                pt = log_pt.exp()
-                kl_pos[a:b] = (pt * (log_pt - log_qs)).sum(-1)
-                del log_pt
-                # dKL/dz_s = (softmax(z_s/tau) - softmax(z_t/tau)) / tau, times lam and the KL weight
-                g.add_(log_qs.exp_().sub_(pt).mul_(kw.unsqueeze(-1)), alpha=lam / tau)
-                del pt, log_qs
+                if kind == "fkl":
+                    pt = log_pt.exp()
+                    kl_pos[a:b] = (pt * (log_pt - log_qs)).sum(-1)
+                    del log_pt
+                    # dKL/dz_s = (softmax(z_s/tau) - softmax(z_t/tau)) / tau, times lam and the KL weight
+                    g.add_(log_qs.exp_().sub_(pt).mul_(kw.unsqueeze(-1)), alpha=lam / tau)
+                    del pt, log_qs
+                else:
+                    d, gd = _divergence(log_pt, log_qs, kind, skew)
+                    del log_pt, log_qs
+                    kl_pos[a:b] = d
+                    g.add_(gd.mul_(kw.unsqueeze(-1)), alpha=lam / tau)
+                    del gd
             del zs
             gc = g.to(compute_dtype)
             del g
@@ -202,7 +240,7 @@ class _FusedLMHeadWeightedCEKL(torch.autograd.Function):
         need_h, need_w = ctx.need
         gh = grad_h * go.to(grad_h.dtype) if need_h else None
         gw = (grad_w * go).to(ctx.w_dtype) if need_w else None
-        return gh, gw, None, None, None, None, None, None, None, None, None, None
+        return gh, gw, None, None, None, None, None, None, None, None, None, None, None, None
 
 
 def fused_weighted_ce_kl(
@@ -218,13 +256,18 @@ def fused_weighted_ce_kl(
     chunk: int = 512,
     compute_dtype: torch.dtype = torch.bfloat16,
     stats: dict | None = None,
+    kind: str = "fkl",
+    skew: float = 0.1,
 ) -> torch.Tensor:
-    """sum ce_w·CE + lam·sum kl_w·KL over positions [N] (weights [N], already normalised by the caller). `stats`
-    receives the detached per-position "ce_pos" (0 where ce_w = 0) and "kl_pos" (0 without a teacher)."""
+    """sum ce_w·CE + lam·sum kl_w·D over positions [N] (weights [N], already normalised by the caller); D is the
+    divergence `kind` (fkl, rkl, skl, srkl; skew for the last two). `stats` receives the detached per-position
+    "ce_pos" (0 where ce_w = 0) and "kl_pos" (D; 0 without a teacher)."""
+    if kind not in LD_KINDS:
+        raise ValueError(f"unknown ld_kind {kind!r}")
     if h_t is None:
         lam = 0.0
     return _FusedLMHeadWeightedCEKL.apply(h_s, w_s, h_t, w_t, labels, ce_w, kl_w, float(lam), float(tau), int(chunk),
-                                          compute_dtype, stats)
+                                          compute_dtype, stats, kind, float(skew))
 
 
 # --------------------------------------------------------------------------- attention relation distillation
@@ -320,6 +363,8 @@ class DistillConfig:
     ad_temperature: float = 1.0  # only used with ad_normalize
     ad_split_heads: int | None = None  # None: natural heads (Q: num_attention_heads, K/V: num_key_value_heads)
     chunk: int = 512  # LM-head chunk length (positions)
+    ld_kind: str = "fkl"  # LD divergence (see `_divergence`); used by the weighted head (`fused_weighted_ce_kl`)
+    ld_skew: float = 0.1  # skew a for skl / srkl
 
 
 def relation_heads(config, split_heads: int | None) -> dict[str, int]:

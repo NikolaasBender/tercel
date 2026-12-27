@@ -68,7 +68,7 @@ from tercel.data.fim import REAL
 from tercel.student.losses import (DistillConfig, QKVCapture, attention_relation_loss, fused_ce_kl,
                                    fused_weighted_ce_kl, relation_heads)
 from tercel.train.data import IGNORE, Batch, RowOrder, ShardRows, row_arrays, stack_rows
-from tercel.train.finetune import REPO_ROOT, Trainer, lr_at, sha256_file
+from tercel.train.finetune import REPO_ROOT, Trainer, lr_at, sha256_file, val_line
 from tercel.train.gguf import verify_sums
 
 STOCK = "Qwen/Qwen2.5-Coder-0.5B"
@@ -130,20 +130,28 @@ class Config:
     # normalises, measured on `subln_calib_rows` seeded train rows (ternary-convergence.md M3).
     subln_init: str = "one"
     subln_calib_rows: int = 8
+    # E23: the LD divergence, "fkl" (default, forward KL(teacher || student)), "rkl", "skl", "srkl" (DistiLLM skew
+    # variants with skew ld_skew); every LD term (middle and context) uses it. Non-fkl runs take the weighted head path.
+    ld_kind: str = "fkl"
+    ld_skew: float = 0.1
 
     # settings that do not change the trajectory (resuming with other values is allowed)
     NOT_TRAJECTORY = ("device", "val_rows", "val_micro_batch", "val_at_start", "verify_shards", "out_dir", "gguf",
                       "gguf_args", "branch_marks_tokens")
     # fields added after E07: in the fingerprint only when set, so E07/E08 states keep their fingerprints
     LATE_DEFAULTS = {"schedule": "cosine", "decay_tokens": 0, "init_state": "", "ld_positions": "loss",
-                     "ctx_weight": 0.0, "ld_ctx_weight": 0.0, "subln_init": "one", "subln_calib_rows": 8}
-    # what a cooldown branch may change relative to the run whose mark it starts from
+                     "ctx_weight": 0.0, "ld_ctx_weight": 0.0, "subln_init": "one", "subln_calib_rows": 8,
+                     "ld_kind": "fkl", "ld_skew": 0.1}
+    # what a cooldown branch may change relative to the run whose mark it starts from: its own schedule length, and
+    # (E23) loss-only fields, which change neither the state's layout nor the data order
     BRANCH_FREE = ("name", "total_tokens", "decay_tokens", "ckpt_every_tokens", "init_state")
+    BRANCH_LOSS_FREE = ("lam", "gamma", "tau", "ld_kind", "ld_skew", "ld_positions", "ctx_weight", "ld_ctx_weight")
 
     @property
     def dense(self) -> bool:
-        """True when CE/LD cover more than the LOSS targets (the per-position weighted loss path)."""
-        return self.ld_positions == "real" or self.ctx_weight > 0 or self.ld_ctx_weight > 0
+        """True when the per-position weighted head is needed: CE/LD cover more than the LOSS targets, or LD is not the
+        forward KL of `fused_ce_kl`."""
+        return self.ld_positions == "real" or self.ctx_weight > 0 or self.ld_ctx_weight > 0 or self.ld_kind != "fkl"
 
     @property
     def ld_context_weight(self) -> float:
@@ -207,6 +215,37 @@ def model_record(d: Path, root: Path) -> dict:
         verify_sums(d)
     return {"path": str(d.relative_to(root)) if d.is_relative_to(root) else str(d),
             "model_sha256": sha256_file(d / "model.safetensors")}
+
+
+def mark_name(step: int, tokens_per_step: int) -> str:
+    return f"step{step:05d}-{step * tokens_per_step / 1e6:.0f}M"
+
+
+def copy_state_to_mark(state_dir: Path, marks_dir: Path, step: int, tokens_per_step: int) -> Path:
+    """Copy a trainer state saved at `step` to <marks_dir>/step<N>-<M>M/ with SHA256SUMS, the form a cooldown branch
+    loads through `init_state` (idempotent). The source hashes are taken after the copy and must equal the copy's, and
+    the source must still be at `step` afterwards, so a save that replaced the state mid-copy is caught."""
+    dst = marks_dir / mark_name(step, tokens_per_step)
+    if (dst / "SHA256SUMS").exists():
+        return dst
+
+    def at_step() -> bool:
+        return json.loads((state_dir / "trainer.json").read_text())["step"] == step
+
+    if not at_step():
+        raise RuntimeError(f"{state_dir} is not at step {step}")
+    tmp = dst.with_name(dst.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    shutil.copytree(state_dir, tmp)
+    src = {p.name: sha256_file(p) for p in sorted(state_dir.iterdir())}
+    if {p.name: sha256_file(p) for p in sorted(tmp.iterdir())} != src or not at_step():
+        shutil.rmtree(tmp)
+        raise RuntimeError(f"{tmp}: copy of {state_dir} differs (or the state moved on during the copy)")
+    (tmp / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in src.items()))
+    tmp.rename(dst)
+    print(f"mark: state at step {step} ({step * tokens_per_step / 1e6:.1f}M tokens) -> {dst}", flush=True)
+    return dst
 
 
 def export_ternary_checked(student, exp_dir: Path, tokenizer_dir) -> str:
@@ -278,7 +317,7 @@ class DistillObjective:
         else:
             main = fused_weighted_ce_kl(h_s[sel], self.student.lm_head.weight, labels[sel], weights[0][sel],
                                         weights[1][sel], h_t, w_t, lam=cfg.lam, tau=cfg.tau, chunk=cfg.chunk,
-                                        stats=stats)
+                                        stats=stats, kind=cfg.ld_kind, skew=cfg.ld_skew)
             stats["sel"] = sel
         ad = None
         if self.use_ad:
@@ -338,9 +377,11 @@ class DistillTrainer(Trainer):
 
         if (cfg.ld_positions not in ("loss", "real") or cfg.subln_init not in ("one", "calibrated")
                 or cfg.ctx_weight < 0 or cfg.ld_ctx_weight < 0
-                or (cfg.ld_positions == "real" and cfg.ld_ctx_weight > 0)):
+                or (cfg.ld_positions == "real" and cfg.ld_ctx_weight > 0)
+                or cfg.ld_kind not in ("fkl", "rkl", "skl", "srkl") or not 0 <= cfg.ld_skew < 1):
             raise SystemExit(f"bad ld_positions {cfg.ld_positions!r}, subln_init {cfg.subln_init!r}, ctx_weight "
-                             f"{cfg.ctx_weight} or ld_ctx_weight {cfg.ld_ctx_weight} (needs ld_positions 'loss')")
+                             f"{cfg.ctx_weight}, ld_ctx_weight {cfg.ld_ctx_weight} (needs ld_positions 'loss'), "
+                             f"ld_kind {cfg.ld_kind!r} or ld_skew {cfg.ld_skew}")
         self.train_rows = ShardRows(root / cfg.train_split, verify=cfg.verify_shards)
         student = Qwen2ForCausalLM.from_pretrained(self.base, dtype=torch.float32, attn_implementation=cfg.attn)
         scales = None
@@ -365,7 +406,7 @@ class DistillTrainer(Trainer):
             for p in self.teacher.parameters():
                 p.requires_grad_(False)
         self.dcfg = DistillConfig(lam=cfg.lam, gamma=cfg.gamma, tau=cfg.tau, ad_layer=cfg.ad_layer,
-                                  ad_window=cfg.ad_window, chunk=cfg.chunk)
+                                  ad_window=cfg.ad_window, chunk=cfg.chunk, ld_kind=cfg.ld_kind, ld_skew=cfg.ld_skew)
         self.objective = DistillObjective(student, self.teacher, self.dcfg)
 
         self.params = [p for p in student.parameters() if p.requires_grad]
@@ -407,10 +448,11 @@ class DistillTrainer(Trainer):
         if src.fingerprint() != meta["fingerprint"]:
             raise SystemExit(f"{d}: trainer.json's config does not match its fingerprint")
         a, b = asdict(src), asdict(self.cfg)
-        diff = sorted(k for k in b if k not in Config.NOT_TRAJECTORY + Config.BRANCH_FREE and a.get(k) != b[k])
+        free = Config.NOT_TRAJECTORY + Config.BRANCH_FREE + Config.BRANCH_LOSS_FREE
+        diff = sorted(k for k in b if k not in free and a.get(k) != b[k])
         if diff:
-            raise SystemExit(f"{d}: the branch config differs from its source in {diff}; only {Config.BRANCH_FREE} "
-                             "may differ")
+            raise SystemExit(f"{d}: the branch config differs from its source in {diff}; only "
+                             f"{Config.BRANCH_FREE + Config.BRANCH_LOSS_FREE} may differ")
         s0, tps = meta["step"], self.tokens_per_step
         src_total = math.ceil(src.total_tokens / tps)
         bad = next((s for s in range(s0) if schedule_lr(src, s, src_total, tps) != self.lr_for(s)), None)
@@ -428,23 +470,7 @@ class DistillTrainer(Trainer):
 
     def _save_mark(self) -> None:
         """Copy the state saved at this step to <out>/marks/step<N>-<M>M/ with SHA256SUMS (idempotent)."""
-        tokens = self.step * self.tokens_per_step
-        dst = self.out / "marks" / f"step{self.step:05d}-{tokens / 1e6:.0f}M"
-        if (dst / "SHA256SUMS").exists():
-            return
-        if json.loads((self.state_dir / "trainer.json").read_text())["step"] != self.step:
-            raise RuntimeError(f"{self.state_dir} is not at step {self.step}")
-        tmp = dst.with_name(dst.name + ".tmp")
-        if tmp.exists():
-            shutil.rmtree(tmp)
-        shutil.copytree(self.state_dir, tmp)
-        src = {p.name: sha256_file(p) for p in sorted(self.state_dir.iterdir())}
-        if {p.name: sha256_file(p) for p in sorted(tmp.iterdir())} != src:
-            shutil.rmtree(tmp)
-            raise RuntimeError(f"{tmp}: copy of {self.state_dir} differs")
-        (tmp / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in src.items()))
-        tmp.rename(dst)
-        print(f"mark: state at step {self.step} ({tokens / 1e6:.1f}M tokens) -> {dst}", flush=True)
+        copy_state_to_mark(self.state_dir, self.out / "marks", self.step, self.tokens_per_step)
 
     def run(self, until_tokens: int = 0) -> str:
         """The teacher trainer's run loop; with branch marks, split into segments that end at each mark (with a
@@ -610,8 +636,7 @@ class DistillTrainer(Trainer):
         v = self.validate()
         with (self.out / "val.jsonl").open("a") as f:
             f.write(json.dumps(v) + "\n")
-        print(f"val step {self.step}: ce {v['val_ce_all']:.4f} (fim {v['val_ce_fim']:.4f}, l2r {v['val_ce_l2r']:.4f})",
-              flush=True)
+        print(f"val step {self.step}: {val_line(v)}", flush=True)
         t0 = time.perf_counter()
         self.save_state()
         tokens = self.step * self.tokens_per_step
@@ -621,7 +646,8 @@ class DistillTrainer(Trainer):
             shutil.rmtree(exp)
         sha = export_ternary_checked(self.model, exp, self.base)
         rec = {"dir": str(exp.relative_to(self.root)), "step": self.step, "tokens": tokens, "model_sha256": sha,
-               "double_checked": True, **{k: v[k] for k in ("val_ce_all", "val_ce_fim", "val_ce_l2r")}}
+               "double_checked": True, **{k: v[k] for k in ("val_ce_all", "val_ce_fim", "val_ce_l2r", "val_top1_all",
+                                                            "val_top1_fim", "val_top1_l2r")}}
         if self.cfg.gguf:
             g = convert_checked(exp, self.out / "gguf" / f"{self.cfg.name}-{name}-tq2_0.gguf", self.cfg.gguf_args)
             rec.update({"gguf": g["gguf"], "gguf_sha256": g["sha256"], "gguf_checked": g["check"]["ok"]})
