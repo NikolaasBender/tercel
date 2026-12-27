@@ -75,3 +75,18 @@ Amended 2026-12-26 about 23:00, after CB's 50M result and before the confirmatio
   - Block: 110/300 empty and 85 long, against E10 600M's 87 and 68.
 - **Parity (5 prompts, smoke):** mean KL 0.0087, top-1 0.957. That is about 3× E10's deployment KL, but a SubLN export bug would show orders of magnitude more, so non-unit SubLN weights survive export.
   - No floor was measured yet (`configs/parity_e20.json`).
+
+### 300M confirmation (recipe CB, distill-v2, E10's WSD path; `runs/e20/confirm`)
+
+| Tokens | FIM val CE | L2R val CE | SAFIM-TF top1 (E22 screen) | E10 at the same point (FIM val CE) |
+| --- | --- | --- | --- | --- |
+| 50M | 2.442 | | 0.477 | |
+| 100M | 2.179 | | 0.530 | 3.584 |
+| 150M | 2.060 | | 0.552 | |
+| 200M | 1.999 | | | 3.188 |
+| 250M (stable, mark for E23) | 1.923 | 2.019 | | 3.062 |
+| **300M (decayed)** | **1.622** | 1.754 | | 2.644 (b250) |
+
+- **Adoption rule (≤ 2.49): passes.** The gap to the teacher (0.778) is 0.84, against E10's 1.87 at 300M.
+- The trainer started before val top1 logging existed, so its val rows have no top1.
+- The 200M, 250M and 300M exports are screened by the E23 driver. Fast SAFIM at 300M (the D051 ≥ 10 bar) is running on CPU.
