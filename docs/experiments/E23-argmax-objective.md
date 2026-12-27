@@ -1,6 +1,6 @@
 # E23: Distillation objective for argmax accuracy (decay branches from the E20 confirmation at 250M)
 
-- **Status:** planned. Configs and trainer support are with Distill. It runs after the E20 confirmation finishes, from its 250M mark.
+- **Status:** queued. Driver `src/tercel/train/e23.sh`, launched 2026-12-27 (log `runs/e23/progress.txt`). It waits for the E20 confirmation and its 250M mark, then trains ctrl, rkl, srkl, tau05, ce2 and screens each export on CPU.
 - **Phase:** 4; [D052](../decisions.md)
 - **Paper:** distillation-objective section. E22 shows forward KL at τ = 1 lowers CE while lowering argmax accuracy in a capacity-limited ternary student.
 
@@ -11,9 +11,10 @@ Does a mode-seeking or sharper objective raise the student's argmax accuracy, wh
 ## Protocol (fixed before running)
 
 - **Start:** the E20 confirmation's 250M state, `runs/e20/confirm/marks/step15260-250M` (ckpt_every rounds to 3,052 steps, so the 250M save is step 15260, snapshotted by Distill's helper). Recipe CB, distill-v2, stable lr 1e-4.
-  - Branches therefore start their decay one step after the control does (15260 vs 15259 of 18311). That is negligible next to the 0.01 top1 bar, so no separate forward-KL branch control is run.
+  - Branches decay one step after the confirmation and see data rows shifted by one step. So the **control is a forward-KL branch from the same mark** (`configs/train_e23_ctrl.toml`), not the confirmation's own 300M point. This was amended before any arm ran, on Distill's comparability note.
+  - To start after the mark, every branch config sets `total_tokens = 300,015,616` and `decay_tokens = 50,003,968`: a decay over 3,052 steps, 15260 → 18312.
 - **Arms:** each is a WSD decay branch 250M → 300M (50M tokens). Each is identical to `configs/train_e20_confirm.toml` except the loss.
-  - **Control:** the confirmation's own 300M point (forward KL, τ = 1, λ = 1).
+  - **CTRL:** forward KL, τ = 1, λ = 1 (the confirmation's loss).
   - **RKL:** `ld_kind = "rkl"`.
   - **SRKL:** `ld_kind = "srkl"`, skew 0.1 (DistiLLM).
   - **T05:** τ = 0.5.
