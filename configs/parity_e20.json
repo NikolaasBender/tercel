@@ -1,0 +1,38 @@
+{
+  "_doc": "E20 parity screens (docs/experiments/E20-recipe-repair.md): each arm's 50M export vs its deployment GGUF (TQ2_0, Q8_0 embedding) on the fork's CPU build. Added after the SI arm (calibrated SubLN, weights != 1) scored fast SAFIM 1.66 at FIM val CE 2.332: checks that non-unit SubLN weights survive export/convert/inference. ldreal (SubLN = 1) is the control. Screen: --limit 20. Pass = mean KL <= 3x the same-export floor (D033/D035).",
+  "export": "runs/e20/subln/exports/step03052-50M",
+  "prompts": "configs/parity_prompts.jsonl",
+  "reference": {
+    "device": "cpu",
+    "threads": 8,
+    "dtype": "float32",
+    "allow_tf32": false
+  },
+  "llama": {
+    "tree": "tercel",
+    "ctx": 4096,
+    "batch": 4096,
+    "ubatch": 1024,
+    "threads": 4,
+    "cache_type": "f16",
+    "flash_attn": "auto"
+  },
+  "thresholds": {
+    "top1_agreement_min": 0.99,
+    "mean_kl_max": 0.01
+  },
+  "variants": {
+    "e20-subln-50M-tq2_0-q8emb-cpu": {
+      "export": "runs/e20/subln/exports/step03052-50M",
+      "gguf": "runs/e20/subln/gguf/e20-subln-step03052-50M-tq2_0.gguf",
+      "convert": ["--outtype", "tq2_0"],
+      "backend": "cpu"
+    },
+    "e20-ldreal-50M-tq2_0-q8emb-cpu": {
+      "export": "runs/e20/ldreal/exports/step03052-50M",
+      "gguf": "runs/e20/ldreal/gguf/e20-ldreal-step03052-50M-tq2_0.gguf",
+      "convert": ["--outtype", "tq2_0"],
+      "backend": "cpu"
+    }
+  }
+}

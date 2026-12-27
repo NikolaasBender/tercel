@@ -58,3 +58,12 @@ Amended 2026-12-26 about 18:40, after LR's result and SI's 25M point, before CB 
 | LR | 3.465 | 3.391 | −1.079 (**−1.003 vs T1**) | about 4.9–5.2k (+25% step time vs T1's 6.5k start) | **Win**: beats T1 by 1.0, five times the predicted ≥ 0.2. At 25M: 4.538, already level with the control's 50M value |
 | LC | | | | | |
 | SI | 2.332 | 2.378 | −2.212 (**−2.136 vs T1**) | about 6.9k (no extra cost) | **Win**, both predictions met (step 0: 13.853 < 16.8). At 25M: 2.994. At 50M it is already below E10's 600M decayed point (2.491; v2 data, same val split) |
+
+**SI 50M screens** (CPU fork, 4 threads, alongside training):
+- **Fast SAFIM infill:** block 1.67, control 2.67, api 0.65, block_v2 4.00; avg(b,c,a) **1.66**. E10 600M scored 4.40 at FIM val CE 2.491.
+  - Every student so far is at the task floor: SAFIM doesn't track val CE in the 2.3–2.6 range.
+  - The outputs are well-formed but wrong (e.g. `return 0;`, `return value;` on api): syntax is learned, but content knowledge (API names, logic) is not.
+  - [INFERENCE] Val CE averages over many easy tokens. Task accuracy needs the hard tokens, and those probably need CE much closer to the teacher's 0.78.
+  - Block: 110/300 empty and 85 long, against E10 600M's 87 and 68.
+- **Parity (5 prompts, smoke):** mean KL 0.0087, top-1 0.957. That is about 3× E10's deployment KL, but a SubLN export bug would show orders of magnitude more, so non-unit SubLN weights survive export.
+  - No floor was measured yet (`configs/parity_e20.json`).
