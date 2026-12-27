@@ -11,7 +11,8 @@ Does a mode-seeking or sharper objective raise the student's argmax accuracy, wh
 ## Protocol (fixed before running)
 
 - **Start:** the E20 confirmation's 250M state (`runs/e20/confirm/marks/step15259-250M`, recipe CB, distill-v2, stable lr 1e-4).
-- **Arms:** each is a WSD decay branch 250M → 300M (50M tokens). Each is identical to `configs/train_e20_confirm.toml` except the loss.
+- **Start:** the E20 confirmation's 250M state, `runs/e20/confirm/marks/step15260-250M` (ckpt_every rounds to 3,052 steps, so the 250M save is step 15260, snapshotted by Distill's helper). Recipe CB, distill-v2, stable lr 1e-4.
+  - Branches therefore start their decay one step after the control does (15260 vs 15259 of 18311). That is negligible next to the 0.01 top1 bar, so no separate forward-KL branch control is run.
   - **Control:** the confirmation's own 300M point (forward KL, τ = 1, λ = 1).
   - **RKL:** `ld_kind = "rkl"`.
   - **SRKL:** `ld_kind = "srkl"`, skew 0.1 (DistiLLM).
