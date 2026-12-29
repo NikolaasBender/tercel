@@ -1,6 +1,6 @@
 # E23: Distillation objective for argmax accuracy (decay branches from the E20 confirmation at 250M)
 
-- **Status:** queued. Driver `src/tercel/train/e23.sh`, launched 2026-12-27 (log `runs/e23/progress.txt`). It waits for the E20 confirmation and its 250M mark, then trains ctrl, rkl, srkl, tau05, ce2 and screens each export on CPU.
+- **Status:** running. Driver `src/tercel/train/e23.sh` (log `runs/e23/progress.txt`). The first launch (12-27) waited on the wrong status string, so the GPU was idle until the relaunch on 12-29 (D054). ctrl started 2026-12-29 13:37, then rkl, srkl, tau05, ce2; each export is screened on CPU.
 - **Phase:** 4; [D052](../decisions.md)
 - **Paper:** distillation-objective section. E22 shows forward KL at τ = 1 lowers CE while lowering argmax accuracy in a capacity-limited ternary student.
 
