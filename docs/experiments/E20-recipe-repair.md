@@ -83,9 +83,15 @@ Amended 2026-12-26 about 23:00, after CB's 50M result and before the confirmatio
 | 50M | 2.442 | | 0.477 | |
 | 100M | 2.179 | | 0.530 | 3.584 |
 | 150M | 2.060 | | 0.552 | |
-| 200M | 1.999 | | | 3.188 |
-| 250M (stable, mark for E23) | 1.923 | 2.019 | | 3.062 |
-| **300M (decayed)** | **1.622** | 1.754 | | 2.644 (b250) |
+| 200M | 1.999 | | 0.536 | 3.188 |
+| 250M (stable, mark for E23) | 1.923 | 2.019 | 0.567 | 3.062 |
+| **300M (decayed)** | **1.622** | 1.754 | **0.637** | 2.644 (b250) |
+
+- **SAFIM-TF top1 (E22 screen; E10 decayed: 300M 0.510, 600M 0.553).**
+  - 300M is +0.127 [+0.117, +0.139] over E10 300M and +0.084 [+0.074, +0.095] over E10 600M.
+  - The decay alone moved top1 by +0.070 (0.567 → 0.637), more than the whole stable stretch from 100M to 250M (+0.037).
+  - First content token top1 at 300M: 0.458. Teacher-forced CE: 1.572.
+  - The stable checkpoints aren't monotone (200M dips to 0.536), so judge only decayed points.
 
 - **Adoption rule (≤ 2.49): passes.** The gap to the teacher (0.778) is 0.84, against E10's 1.87 at 300M.
 - The trainer started before val top1 logging existed, so its val rows have no top1.
