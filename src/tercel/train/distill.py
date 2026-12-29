@@ -44,8 +44,10 @@ Schedules (`schedule`): "cosine" (default; E07/E08: warmup, then cosine to min_l
 Cooldown branches (E10): a run with `branch_marks_tokens` ends a segment at each mark (with a checkpoint) and copies its
 state to <out>/marks/step<N>-<M>M/ (+ SHA256SUMS). A branch is a separate run whose `init_state` is such a mark: it
 starts from that state (weights, optimizer, data position, flip-rate codes), must equal the source config except in
-`Config.BRANCH_FREE`, must have the same LR at every step before the mark, and (wsd) starts its decay exactly at the
-mark; so it equals a run of the branch config from scratch, and the source run continues unaffected (tests).
+`Config.BRANCH_FREE`, must have the same LR at every step before the mark, and (wsd) must not start its decay before
+the mark: a cooldown branch starts it exactly at the mark, a continuation (E24: the confirmation's stable run extended
+from its 250M mark to 1B) later. So it equals a run of the branch config from scratch, and the source run continues
+unaffected (tests).
 """
 
 from __future__ import annotations
@@ -458,9 +460,9 @@ class DistillTrainer(Trainer):
         bad = next((s for s in range(s0) if schedule_lr(src, s, src_total, tps) != self.lr_for(s)), None)
         if bad is not None:
             raise SystemExit(f"{d}: the branch's LR differs from its source's at step {bad} < {s0}")
-        if self.cfg.schedule == "wsd" and wsd_decay_start(self.cfg, self.total_steps, tps) != s0:
+        if self.cfg.schedule == "wsd" and wsd_decay_start(self.cfg, self.total_steps, tps) < s0:
             raise SystemExit(f"{d}: the branch's decay starts at step "
-                             f"{wsd_decay_start(self.cfg, self.total_steps, tps)}, not at the mark (step {s0})")
+                             f"{wsd_decay_start(self.cfg, self.total_steps, tps)}, before the mark (step {s0})")
         self.load_state(d, check_fingerprint=False)
         (self.out / "init_state.json").write_text(json.dumps(
             {"init_state": str(d.relative_to(self.root)) if d.is_relative_to(self.root) else str(d), "step": s0,

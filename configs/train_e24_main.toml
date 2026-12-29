@@ -1,0 +1,51 @@
+# E24 (D054): the 1B-token curve on recipe CB. Continues the E20 confirmation's stable run from its 250M mark
+# (runs/e20/confirm/marks/step15260-250M) at lr 1e-4 to step 61,040 = 1,000,079,360 tokens (20 × 3,052 steps; distill-v2
+# holds 248,529 rows, 244,160 are used, so one epoch without repeats), decaying ((1 - sqrt) to 0, as the confirmation)
+# over the last 3,052 steps (50.0M, from step 57,988 = 950.0M), so the main run itself ends decayed at 1.0B.
+# Saves a branch mark at step 27,468 (450.0M, a checkpoint step) for configs/train_e24_b450.toml.
+# Identical to configs/train_e20_confirm.toml except name, out_dir, total_tokens, decay_tokens, branch_marks_tokens
+# and init_state (all branch fields; the trainer checks the LR equals the confirmation's at every step before 15,260).
+# Driver: src/tercel/train/e24.sh (the trainer takes the GPU lock itself)
+[run]
+name = "e24-main"
+out_dir = "runs/e24/main"
+teacher = "checkpoints/teacher-0.5b-sft"
+student_init = ""
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "data/shards/distill-v2"
+val_split = "data/shards/val"
+seed = 0
+lr = 1e-4
+min_lr_ratio = 0.0
+warmup_steps = 100
+total_tokens = 1_000_079_360
+micro_batch = 1
+grad_accum = 4
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+lam = 1.0
+gamma = 1000.0
+tau = 1.0
+ad_layer = -1
+ad_window = 1024
+chunk = 1024
+grad_ckpt = true
+ckpt_every_n_layers = 1
+flip_every = 100
+ckpt_every_tokens = 50_000_000
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "flex_attention"
+device = "cuda"
+verify_shards = true
+gguf = true
+gguf_args = ["--outtype", "tq2_0"]
+schedule = "wsd"
+decay_tokens = 50_003_968
+branch_marks_tokens = [450_035_712]
+init_state = "runs/e20/confirm/marks/step15260-250M"
+ld_ctx_weight = 1.0
+subln_init = "calibrated"

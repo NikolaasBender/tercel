@@ -782,3 +782,70 @@ def test_e23_configs_branch_from_the_confirmation_250m_save():
         assert wsd_decay_start(c, n, tps) == mark and n - mark == 3052  # the next 50.0M tokens
         assert all(schedule_lr(c, s, n, tps) == schedule_lr(src, s, n_src, tps) for s in range(mark))
         assert c.ckpt_every_tokens > c.total_tokens  # export at the end only
+
+
+# --------------------------------------------------------------------------- E24: stable continuation from a mark
+
+
+def test_stable_continuation_from_a_mark_is_exact(root: Path):
+    """E24's shape on the tiny model: a short wsd run's stable-phase save (snapshot_mark) is continued by a longer run
+    whose decay starts later; that equals the longer config run from scratch, bit for bit, and the continuation's own
+    mark feeds a decay branch. A continuation whose decay would start before the mark is refused."""
+    import shutil
+
+    from tercel.train.snapshot_mark import main as snap
+
+    T = STEP_TOKENS
+    short = dict(schedule="wsd", total_tokens=T * 8, decay_tokens=T * 2, min_lr_ratio=0.0, ckpt_every_tokens=T * 3,
+                 ld_ctx_weight=1.0, tau=1.0)
+    DistillTrainer(cfg_for(root, "c-short", **short), root=root).run(T * 3)  # periodic save at step 3 (stable)
+    snap([str(root / "c-short"), "--step", "3", "--poll", "0.01"])
+    long = dict(short, total_tokens=T * 14, decay_tokens=T * 2, branch_marks_tokens=[T * 6])
+    ref = DistillTrainer(cfg_for(root, "c-ref", **long), root=root)  # the long config from scratch
+    assert ref.run() == "ok"
+    cont = DistillTrainer(cfg_for(root, "c-cont", init_state="c-short/marks/step00003-0M", **long), root=root)
+    assert cont.step == 3
+    assert cont.run(T * 6) == "ok" and (root / "c-cont" / "marks" / "step00006-0M" / "SHA256SUMS").exists()
+    br = DistillTrainer(cfg_for(root, "c-b6", init_state="c-cont/marks/step00006-0M",
+                                **dict(long, total_tokens=T * 8, branch_marks_tokens=[])), root=root)
+    assert br.run() == "ok" and br.step == 8
+    cont = DistillTrainer(cfg_for(root, "c-cont", init_state="c-short/marks/step00003-0M", **long), root=root)
+    assert cont.run() == "ok" and cont.step == 14
+    for k, v in ref.model.state_dict().items():
+        assert torch.equal(v, cont.model.state_dict()[k]), k
+    keys = ("step", "loss", "ce", "ld", "ad", "grad_norm", "lr", "flip_rate")
+    ra = [tuple(r.get(k) for k in keys) for r in jsonl(root / "c-ref" / "train.jsonl")][3:]
+    rb = [tuple(r.get(k) for k in keys) for r in jsonl(root / "c-cont" / "train.jsonl")]
+    assert ra == rb
+    assert jsonl(root / "c-ref" / "exports.jsonl")[-1]["model_sha256"] == \
+        jsonl(root / "c-cont" / "exports.jsonl")[-1]["model_sha256"]
+    shutil.rmtree(root / "c-bad", ignore_errors=True)
+    with pytest.raises(SystemExit, match="before the mark"):  # decay from step 5, the mark is at step 6
+        DistillTrainer(cfg_for(root, "c-bad", init_state="c-cont/marks/step00006-0M",
+                                **dict(long, total_tokens=T * 8, decay_tokens=T * 3, branch_marks_tokens=[])),
+                       root=root)
+
+
+def test_e24_configs():
+    """E24: main = the confirmation continued from its 250M mark to 61,040 steps (1.000B tokens, one epoch of
+    distill-v2, no repeats), decaying over its last 3,052 steps; b450 = a 50M decay branch from the main's 450M mark."""
+    from dataclasses import asdict
+
+    tps = 4 * 4096
+    src = Config.load(ROOT / "configs" / "train_e20_confirm.toml")
+    main = Config.load(ROOT / "configs" / "train_e24_main.toml")
+    br = Config.load(ROOT / "configs" / "train_e24_b450.toml")
+    a, m, b = asdict(src), asdict(main), asdict(br)
+    assert {k for k in a if a[k] != m[k]} == {"name", "out_dir", "total_tokens", "decay_tokens", "branch_marks_tokens",
+                                              "init_state"}
+    assert {k for k in m if m[k] != b[k]} == {"name", "out_dir", "total_tokens", "branch_marks_tokens", "init_state"}
+    n_src, n_main, n_br = (math.ceil(c.total_tokens / tps) for c in (src, main, br))
+    assert n_main == 61040 and main.total_tokens == n_main * tps and n_main * 4 <= 248529  # rows of distill-v2
+    assert wsd_decay_start(main, n_main, tps) == n_main - 3052 == 57988
+    mark = math.ceil(main.branch_marks_tokens[0] / tps)
+    assert mark == 27468 and mark % round(main.ckpt_every_tokens / tps) == 0  # a checkpoint step
+    assert main.init_state == "runs/e20/confirm/marks/step15260-250M"
+    assert br.init_state == "runs/e24/main/marks/step27468-450M"
+    assert all(schedule_lr(main, s, n_main, tps) == schedule_lr(src, s, n_src, tps) for s in range(15260))
+    assert wsd_decay_start(br, n_br, tps) == mark and n_br - mark == 3052
+    assert all(schedule_lr(br, s, n_br, tps) == schedule_lr(main, s, n_main, tps) for s in range(mark))

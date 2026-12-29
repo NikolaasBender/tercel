@@ -1,0 +1,48 @@
+# E24 (D054) decayed point at 500M: branch of configs/train_e24_main.toml from its 450M mark
+# (runs/e24/main/marks/step27468-450M), decaying ((1 - sqrt) to 0) over the next 3,052 steps (50.0M) to step 30,520 =
+# 500,039,680 tokens on the rows that follow in the main run's order; one checkpoint (val, export, GGUF) at the end.
+# Identical to configs/train_e24_main.toml except name, out_dir, total_tokens, branch_marks_tokens and init_state.
+# Driver: src/tercel/train/e24.sh (the trainer takes the GPU lock itself)
+[run]
+name = "e24-b450"
+out_dir = "runs/e24/b450"
+teacher = "checkpoints/teacher-0.5b-sft"
+student_init = ""
+revision = "8123ea2e9354afb7ffcc6c8641d1b2f5ecf18301"
+train_split = "data/shards/distill-v2"
+val_split = "data/shards/val"
+seed = 0
+lr = 1e-4
+min_lr_ratio = 0.0
+warmup_steps = 100
+total_tokens = 500_039_680
+micro_batch = 1
+grad_accum = 4
+weight_decay = 0.0
+betas = [0.9, 0.95]
+eps = 1e-8
+grad_clip = 1.0
+lam = 1.0
+gamma = 1000.0
+tau = 1.0
+ad_layer = -1
+ad_window = 1024
+chunk = 1024
+grad_ckpt = true
+ckpt_every_n_layers = 1
+flip_every = 100
+ckpt_every_tokens = 50_000_000
+val_rows = 0
+val_micro_batch = 1
+val_at_start = true
+attn = "flex_attention"
+device = "cuda"
+verify_shards = true
+gguf = true
+gguf_args = ["--outtype", "tq2_0"]
+schedule = "wsd"
+decay_tokens = 50_003_968
+branch_marks_tokens = []
+init_state = "runs/e24/main/marks/step27468-450M"
+ld_ctx_weight = 1.0
+subln_init = "calibrated"
