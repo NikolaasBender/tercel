@@ -142,6 +142,10 @@ Gaps between models, full vs fast, with the fast subset's **paired** SE (same 1,
 
 **The bar for the student:** 0.5B Q4\_K\_M, `infill`, three-split average **39.00** (block 29.43, control 38.22, api 49.35). In `standard` mode it is 37.62.
 
+- **Superseded for student comparisons (D050, D054):** students are evaluated on the CPU fork, so the paired bar is the CPU re-run, **39.53** (block 29.50, control 38.14, api 50.97; block_v2 35.22).
+  - CPU − CUDA on stock Q4_K_M: +0.53 [−0.19, +1.25], so the two backends tie, though they differ item by item (about 3% of block/control items are discordant).
+  - Source: `runs/e21/backend-reruns.md` step 3.
+
 **Pre-registered hypotheses** (Protocol, 2026-12-20):
 
 | Hypothesis | Outcome | Verdict |

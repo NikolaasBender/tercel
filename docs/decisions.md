@@ -790,3 +790,21 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - **Scale-up sizing is now allowed by D049/D051.** Cloud spend still needs Nick (his cap is $0 without asking).
   - Until Nick decides, the 3090 runs E23 (about 14 h).
 - **Calibration note:** E22's top1 screen at the 150M *stable* export underpredicted the decayed 300M result. Stable-phase screens must not be read as decayed-model predictions.
+
+## D054 Nick: scale on the 3090 only ($0), the 1B curve on recipe CB after E23; CPU bar 39.53; grants updated with E20
+
+- **Date:** 2026-12-29 (Nick, via form, after D053)
+- **Nick's choices:**
+  - **Scale path:** 3090 only. After E23, continue recipe CB from the confirmation's 250M mark to 1B tokens, with decayed checkpoints at 500M and 1B, before any cloud spend.
+  - **Cloud budget without asking:** $0, unchanged.
+  - **Grants:** update the Templar and Lambda drafts with the E20 results.
+- **The 1B curve:**
+  - It keeps recipe CB unchanged (same loss, lr 1e-4 WSD, 50M decay branches, E10's b250/b500 pattern). Folding an E23 winner in mid-curve would confound the token-scaling curve, so a winner is tested on top of the curve's decayed checkpoints instead.
+  - Data: distill-v2 holds 1.02B tokens, so 1B is one epoch with no repeats.
+  - [INFERENCE] About 750M tokens of stable training plus two 50M decays at 5.2k tok/s ≈ 45 h.
+- **New CPU references (D050 step 3/4, `runs/e21/backend-reruns.md`):**
+  - Stock Q4_K_M full SAFIM infill on the CPU fork: **39.53** (CUDA 39.00; paired +0.53 [−0.19, +1.25]). This replaces 39.00 as the student's bar (C01).
+  - Teacher-v1, same backend: **42.44** (CUDA 42.64). Teacher − stock on CPU: +2.90 [+1.60, +4.20].
+- **Lost GPU time:** the first E23 driver waited for `status == "ok"`, but the trainer writes `"done"`. The 3090 sat idle from the end of the confirmation (12-27 evening) until 12-29 13:37.
+  - Fixed in `src/tercel/train/e23.sh` with a `finished()` check; arm screens are now named `e23-<arm>-<tokens>`.
+  - E23 control started at 13:37. All arms are expected by about 12-30 03:00 [INFERENCE: 5 × 2.7 h].

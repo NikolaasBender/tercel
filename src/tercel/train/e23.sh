@@ -19,21 +19,23 @@ screen() {  # screen <export dir> <name>; background, serialised by a lock
   ) &
 }
 status_of() { python3 -c "import json;print(json.load(open('$1/status.json'))['status'])" 2>/dev/null || echo none; }
+# The trainer writes status "done" on completion (its log line says "status ok"); the first launch waited on "ok" for 1.5 days.
+finished() { [ "$(status_of "$1")" = done ]; }
 
-until [ -f "$MARK/SHA256SUMS" ] && [ "$(status_of runs/e20/confirm)" = ok ]; do sleep 60; done
+until [ -f "$MARK/SHA256SUMS" ] && finished runs/e20/confirm; do sleep 60; done
 stamp "confirmation done and mark present"
 for d in runs/e20/confirm/exports/step*; do screen "$d" "confirm-$(basename "$d" | sed 's/.*-//')"; done
 
 for a in "${ARMS[@]}"; do
   [ -f runs/e23/STOP ] && { stamp "STOP file: not starting $a"; break; }
-  if [ "$(status_of runs/e23/$a)" != ok ]; then
+  if ! finished runs/e23/$a; then
     stamp "start $a"
     systemd-run --user --scope -q -p MemoryMax=20G -p MemorySwapMax=0 --unit tercel-e23-$a-$$ \
       uv run python -W ignore -m tercel.train.distill configs/train_e23_$a.toml >> runs/e23/$a.train.log 2>&1
-    [ "$(status_of runs/e23/$a)" = ok ] || { stamp "FAIL train $a ($(status_of runs/e23/$a))"; continue; }
+    finished runs/e23/$a || { stamp "FAIL train $a ($(status_of runs/e23/$a))"; continue; }
     stamp "done $a"
   fi
-  for d in runs/e23/$a/exports/step*; do screen "$d" "e23-$a"; done
+  for d in runs/e23/$a/exports/step*; do screen "$d" "e23-$a-$(basename "$d" | sed 's/.*-//')"; done
 done
 wait
 stamp "E23 done"
