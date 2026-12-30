@@ -1,6 +1,6 @@
 # E23: Distillation objective for argmax accuracy (decay branches from the E20 confirmation at 250M)
 
-- **Status:** done (D055): no arm wins, forward KL τ = 1 stays. Trained 2026-12-29 13:37 → 2026-12-30 04:53 by `src/tercel/train/e23.sh`. The first launch (12-27) waited on the wrong status string, so the GPU sat idle until the relaunch (D054). Fast SAFIM on ctrl and rkl is still running.
+- **Status:** done (D055): no arm wins, forward KL τ = 1 stays. Trained 2026-12-29 13:37 → 2026-12-30 04:53 by `src/tercel/train/e23.sh`. The first launch (12-27) waited on the wrong status string, so the GPU sat idle until the relaunch (D054). Fast SAFIM: CTRL 11.39, RKL 11.39.
 - **Phase:** 4; [D052](../decisions.md)
 - **Paper:** distillation-objective section. E22 shows forward KL at τ = 1 lowers CE while lowering argmax accuracy in a capacity-limited ternary student.
 
@@ -54,4 +54,15 @@ All five branches ran 250M → 300M from the same mark (2026-12-29 13:37 → 202
   - Objective shape moves CE a lot and argmax accuracy not at all (|Δ top1| ≤ 0.005, inside ±0.012).
   - E22 attributed the τ = 1 student's CE/top1 split to forward-KL hedging. [INFERENCE] At this capacity and token count, though, top1 after decay is set by the run (tokens, decay), not by the loss shape.
   - The lever that measurably moved top1 in this program is the LR decay: +0.070 over 250M → 300M in the confirmation, against +0.037 for the stable 100M → 250M.
-- **Secondary metric:** fast SAFIM on RKL (the best arm by point estimate) and CTRL is running on CPU (`runs/e23/fast_safim.sh`; logs `runs/e23/safim-fast-{ctrl,rkl}.log`).
+- **Secondary metric: fast SAFIM infill** (TQ2_0, fork CPU, 4 threads; `runs/e23/fast_safim.sh`). It agrees with the screen.
+
+| Split | CTRL | RKL | RKL − CTRL [95% CI] | E20 confirmation 300M | CTRL − confirmation [95% CI] |
+| --- | --- | --- | --- | --- | --- |
+| block | 7.33 | 7.67 | +0.33 [−2.36, +3.03] | 6.33 | +1.00 [−1.17, +3.17] |
+| control | 12.00 | 11.67 | −0.33 [−3.61, +2.94] | 13.00 | −1.00 [−4.40, +2.40] |
+| api | 14.84 | 14.84 | +0.00 [−2.83, +2.83] | 17.42 | −2.58 [−5.67, +0.51] |
+| block_v2 | 10.00 | 10.00 | +0.00 [−3.21, +3.21] | 11.33 | −1.33 [−4.54, +1.87] |
+| **avg(b,c,a)** | **11.39** | **11.39** | **+0.00 [−1.70, +1.70]** | 12.25 | −0.86 [−2.55, +0.83] |
+
+  - RKL ties the control exactly.
+  - CTRL against the confirmation shows run-to-run spread between two near-identical runs: one step of decay offset and data shifted by one step. Fast SAFIM differences under about 1–2 points can't be resolved on 910 items.
