@@ -37,8 +37,9 @@ Stable phase only (lr 1e-4), main run, trainer validation (`runs/e24/main.train.
 | 300M | 1.876 | 1.971 | 0.653 |
 | 350M | 1.839 | 1.949 | 0.658 |
 | 400M | 1.805 | 1.919 | 0.660 |
+| 450M (last; mark for b450) | 1.774 | 1.903 | 0.666 |
 | *300M decayed (E20 confirmation / E23 ctrl)* | *1.622 / 1.623* | *1.754 / 1.753* | *— / 0.690* |
 
-- Stable FIM val CE fell about 0.035 nats per 50M tokens from 250M to 400M. Fast SAFIM wasn't run on stable exports: D053 found that stable screens underpredict decayed models.
+- Stable FIM val CE fell 0.047, 0.037, 0.034 and 0.031 nats per 50M tokens over 250M → 450M: still falling, more slowly each step. Fast SAFIM wasn't run on stable exports: D053 found that stable screens underpredict decayed models.
 - **Decision rule:** not evaluable. No decayed 500M or 1B point exists.
-- Exports at 300M, 350M and 400M are in `runs/e24/main/exports/`.
+- Exports at 300M, 350M, 400M and 450M are in `runs/e24/main/exports/`, and the hashed 450M mark is in `runs/e24/main/marks/step27468-450M`. The main run stopped cleanly (status ok at step 27,468, 2026-12-30 17:20). The driver honoured STOP before b450, and its pending CPU screens of the stable exports were killed, so they weren't run.

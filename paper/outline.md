@@ -4,6 +4,8 @@
 
 Each section lists where its material comes from, so that writing the paper means assembling existing records rather than reconstructing them from memory.
 
+**Superseded on 2026-12-30 ([D056](../docs/decisions.md)):** the project was wound down before E11–E14 and the ship evals ran, so sections 5 and 7 below have no data. The written result is the technical report [report.md](report.md). This outline is kept as planned.
+
 | Section | Content | Sources |
 | --- | --- | --- |
 | Abstract | Result against Q4\_K\_M on quality, latency and size | [claims](claims.md) C01–C05 |
