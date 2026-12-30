@@ -808,3 +808,19 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
 - **Lost GPU time:** the first E23 driver waited for `status == "ok"`, but the trainer writes `"done"`. The 3090 sat idle from the end of the confirmation (12-27 evening) until 12-29 13:37.
   - Fixed in `src/tercel/train/e23.sh` with a `finished()` check; arm screens are now named `e23-<arm>-<tokens>`.
   - E23 control started at 13:37. All arms are expected by about 12-30 03:00 [INFERENCE: 5 × 2.7 h].
+
+## D055 E23: no objective arm beats forward KL at τ = 1; the loss stays, and E24 is unchanged
+
+- **Date:** 2026-12-30 ([E23](experiments/E23-argmax-objective.md))
+- **Result:** five 250M → 300M decay branches from one mark, SAFIM-TF top1 on 450 items, paired against the control (0.638):
+  - RKL +0.005 [−0.002, +0.012]
+  - SRKL −0.002 [−0.008, +0.003]
+  - τ = 0.5 −0.002 [−0.008, +0.005]
+  - λ = 0.5 −0.001 [−0.007, +0.006]
+  - None meets the rule (≥ 0.01 with the interval above 0).
+  - Every arm raised CE (val FIM +0.04 to +0.34).
+- **Decisions:**
+  - Recipe CB's objective (forward KL, τ = 1, λ = 1) stays the default. E24 continues unchanged.
+  - Mode-seeking objectives are not pursued further at this scale. The paper reports them as a null result with tight intervals: |Δ| ≤ 0.005 against the ≥ 0.01 bar.
+  - [INFERENCE] The remaining levers are tokens and schedule (E24), then on-policy or data changes. Loss shape is the one lever ruled out.
+- **Secondary:** fast SAFIM on ctrl and rkl is running on CPU, for the record only; it doesn't change this decision.

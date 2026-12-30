@@ -1,6 +1,6 @@
 # E23: Distillation objective for argmax accuracy (decay branches from the E20 confirmation at 250M)
 
-- **Status:** running. Driver `src/tercel/train/e23.sh` (log `runs/e23/progress.txt`). The first launch (12-27) waited on the wrong status string, so the GPU was idle until the relaunch on 12-29 (D054). ctrl started 2026-12-29 13:37, then rkl, srkl, tau05, ce2; each export is screened on CPU.
+- **Status:** done (D055): no arm wins, forward KL τ = 1 stays. Trained 2026-12-29 13:37 → 2026-12-30 04:53 by `src/tercel/train/e23.sh`. The first launch (12-27) waited on the wrong status string, so the GPU sat idle until the relaunch (D054). Fast SAFIM on ctrl and rkl is still running.
 - **Phase:** 4; [D052](../decisions.md)
 - **Paper:** distillation-objective section. E22 shows forward KL at τ = 1 lowers CE while lowering argmax accuracy in a capacity-limited ternary student.
 
@@ -34,4 +34,24 @@ Does a mode-seeking or sharper objective raise the student's argmax accuracy, wh
 
 ## Results
 
-Not run yet.
+All five branches ran 250M → 300M from the same mark (2026-12-29 13:37 → 2026-12-30 04:53), with the same data order and the same decay. Screens: 450 SAFIM items, teacher-forced, CPU fp32 (`runs/e22/scores/e23-*-300M.jsonl`). Δ is a paired item bootstrap against the control (10,000 resamples; `ce_breakdown.paired_top1_ci`).
+
+| Arm | Change | SAFIM-TF top1 | Δ top1 vs ctrl [95% CI] | First content token top1 | TF CE (SAFIM) | Val FIM CE | Val FIM top1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CTRL | forward KL, τ = 1, λ = 1 | **0.638** | — | 0.460 | 1.568 | **1.623** | **0.690** |
+| RKL | reverse KL | 0.643 | +0.005 [−0.002, +0.012] | 0.467 | 1.643 | 1.659 | 0.689 |
+| SRKL | skew reverse KL, 0.1 | 0.636 | −0.002 [−0.008, +0.003] | 0.464 | 1.716 | 1.758 | 0.681 |
+| T05 | τ = 0.5 | 0.637 | −0.002 [−0.008, +0.005] | 0.447 | 1.893 | 1.962 | 0.686 |
+| CE2 | λ = 0.5 | 0.638 | −0.001 [−0.007, +0.006] | 0.460 | 1.623 | 1.683 | 0.685 |
+
+- **Verdict: no arm wins (D055).** None beats the control by ≥ 0.01 with an interval above 0. Forward KL at τ = 1 stays the default.
+- **Branch reproducibility:** CTRL reproduces the confirmation's own 300M decay: val FIM CE 1.6227 vs 1.6223, screen top1 0.638 vs 0.637.
+- **Predictions:**
+  - The RKL/SRKL top1 gain of 0.01–0.03 was refuted: +0.005 and −0.002, both within noise.
+  - "RKL/SRKL raise CE" held. Every arm raised CE: by 0.04–0.34 nats on val FIM and 0.06–0.33 on the SAFIM items. CE2 raised it least on the SAFIM items (+0.06).
+  - "CE2 is about neutral" held on top1 (−0.001).
+- **Reading:**
+  - Objective shape moves CE a lot and argmax accuracy not at all (|Δ top1| ≤ 0.005, inside ±0.012).
+  - E22 attributed the τ = 1 student's CE/top1 split to forward-KL hedging. [INFERENCE] At this capacity and token count, though, top1 after decay is set by the run (tokens, decay), not by the loss shape.
+  - The lever that measurably moved top1 in this program is the LR decay: +0.070 over 250M → 300M in the confirmation, against +0.037 for the stable 100M → 250M.
+- **Secondary metric:** fast SAFIM on RKL (the best arm by point estimate) and CTRL is running on CPU (`runs/e23/fast_safim.sh`; logs `runs/e23/safim-fast-{ctrl,rkl}.log`).
