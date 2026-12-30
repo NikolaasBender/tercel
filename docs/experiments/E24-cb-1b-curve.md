@@ -1,6 +1,6 @@
 # E24: Token-scaling curve for recipe CB to 1B tokens (3090)
 
-- **Status:** queued. Driver `src/tercel/train/e24.sh` (PID 3084536, log `runs/e24/driver.log`) waits for "E23 done" in `runs/e23/progress.txt`, or for `runs/e24/GO`.
+- **Status:** **stopped at 450M tokens, stable phase only** (D056: project wound down). Main started 2026-12-30 04:53 from the 250M mark. Stopped with `runs/e24/STOP` at the end of its first segment, so no decayed point was produced. The 450M state and mark allow a lossless resume (`src/tercel/train/e24.sh`).
 - **Phase:** 4; [D053](../decisions.md), [D054](../decisions.md)
 - **Paper:** token-scaling section; sizes any cloud request (docs/grants).
 
@@ -29,4 +29,16 @@ How do task quality (fast SAFIM; SAFIM-TF top1) and FIM val CE improve with toke
 
 ## Results
 
-Pending.
+Stable phase only (lr 1e-4), main run, trainer validation (`runs/e24/main.train.log`). Decayed 300M points are listed for reference.
+
+| Tokens | FIM val CE | L2R val CE | FIM val top1 |
+| --- | --- | --- | --- |
+| 250M (start; confirmation's stable state) | 1.923 | 2.019 | — |
+| 300M | 1.876 | 1.971 | 0.653 |
+| 350M | 1.839 | 1.949 | 0.658 |
+| 400M | 1.805 | 1.919 | 0.660 |
+| *300M decayed (E20 confirmation / E23 ctrl)* | *1.622 / 1.623* | *1.754 / 1.753* | *— / 0.690* |
+
+- Stable FIM val CE fell about 0.035 nats per 50M tokens from 250M to 400M. Fast SAFIM wasn't run on stable exports: D053 found that stable screens underpredict decayed models.
+- **Decision rule:** not evaluable. No decayed 500M or 1B point exists.
+- Exports at 300M, 350M and 400M are in `runs/e24/main/exports/`.

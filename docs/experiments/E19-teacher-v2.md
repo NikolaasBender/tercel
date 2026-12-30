@@ -1,6 +1,6 @@
 # E19: teacher-v2 (E05 recipe on the rebalanced v2 teacher shards)
 
-- **Status:** planned; the driver waits for Data2's `data/shards/teacher-v2/READY` and then the GPU lock
+- **Status:** done: rejected (D047). CLOSED-EOL useful is unchanged at 4.2%; llama.cpp's infill sampler rule (`3·p_eog·n > p_txt`) explains why. The teacher stays v1.
 - **Phase:** 2 (re-run for Phase 4's data rebalance; [D043](../decisions.md), [D044](../decisions.md))
 - **Paper:** teacher recipe; C20 scope (end-of-line silence) via [E18](E18-abstain-artifact-check.md)
 
@@ -40,4 +40,4 @@ None yet.
 
 ## Takeaways
 
-Pending.
+Results were recorded in [D047](../decisions.md) and the 2026-12-26 journal, not on this page: see the status line above.

@@ -1,6 +1,6 @@
 # Lambda Research Grant: draft application (tercel)
 
-Draft for Nick to review and submit himself. Nothing has been submitted and no account was created. Updated 2026-12-29 with the recipe repair (E20, D049–D054); first drafted 2026-12-26.
+**On hold (2026-12-30, [D056](../decisions.md)).** The project is wound down and nothing has been submitted; submitting is Nick's call. The numbers below are as of 2026-12-29, and the E24 curve the ask depends on stopped at 450M stable tokens. Draft for Nick to review and submit himself; no account was created. Updated 2026-12-29 with the recipe repair (E20, D049–D054); first drafted 2026-12-26.
 
 - **Program page:** <https://lambda.com/research> (read 2026-12-26): "qualifying researchers up to $5,000 in cloud credits to develop and showcase their work using Lambda's Instances, with select research to be featured on our website." The form's welcome screen says: "Apply to be considered for up to $5,000 in credits for Lambda's On-Demand Cloud Platform." Eligibility criteria and turnaround are not published.
 - **Form:** Typeform <https://form.typeform.com/to/Wn8YWMIj> ("Lambda Research Grant Application Form").

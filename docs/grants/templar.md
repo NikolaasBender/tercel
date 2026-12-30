@@ -1,6 +1,6 @@
 # Templar Community Grant: draft application (tercel)
 
-Draft for Nick to review and submit himself. Nothing has been submitted and no account was created. Updated 2026-12-29 with the recipe repair (E20, D049–D054); first drafted 2026-12-26.
+**On hold (2026-12-30, [D056](../decisions.md)).** The project is wound down and nothing has been submitted; submitting is Nick's call. The numbers below are as of 2026-12-29, and the E24 curve the ask depends on stopped at 450M stable tokens. Draft for Nick to review and submit himself; no account was created. Updated 2026-12-29 with the recipe repair (E20, D049–D054); first drafted 2026-12-26.
 
 - **Program page:** <https://www.tplr.ai/grants> (read 2026-12-26). Up to $20,000 in Templar Compute credits ("H100 and A100 rentals and serverless endpoints, billed by the minute"), early access to Templar Training, team support for closely aligned projects.
 - **Form:** <https://www.tplr.ai/grants/apply>. Submitting emails the application to grants@tplr.ai. Rolling review **until 2027-01-15**.

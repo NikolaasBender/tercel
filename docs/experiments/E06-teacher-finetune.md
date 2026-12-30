@@ -1,6 +1,6 @@
 # E06: Teacher full fine-tune (500M tokens) against stock 0.5B
 
-- **Status:** running (launched 2026-12-23 10:21 EST at lr 5e-6, E05's pick)
+- **Status:** done: not kept (D039, D040). E06 at 500M forgets relative to E05 at 50M (C19); the teacher is E05's 5e-6 run. See the [index](experiments-index.md) and the results below.
 - **Phase:** 2 ([plan](../plan.md#phase-2-teacher-about-1-day))
 - **Paper:** [C08](../../paper/claims.md#c08) ("an AST-FIM bf16 fine-tune makes a better teacher than stock Qwen2.5-Coder-0.5B on SAFIM")
 
@@ -62,4 +62,4 @@ Written 2026-12-23 ~14:20 EST, while E06 was training its 300M segment and **bef
 
 ## Takeaways
 
-Pending.
+Results were recorded in [D039](../decisions.md), [D040](../decisions.md), [C19](../../paper/claims.md#c19) and the [results log](../results-log.md) (2026-12-23, "E06 / teacher selection"), not on this page. Full SAFIM infill avg(b,c,a): stock 40.69, E05-5e-6 42.64, E06@500M 41.30 (+0.62 [−0.69, +1.93] vs stock; −1.33 [−2.51, −0.16] vs E05). Own-repo EM: 27.50 / 31.25 / 32.62.

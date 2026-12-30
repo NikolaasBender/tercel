@@ -25,7 +25,7 @@
     <a href="https://github.com/NikolaasBender/tercel/tree/main/docs/journal">Journal</a>
     <a href="https://github.com/NikolaasBender/tercel/blob/main/paper/claims.md">Claims</a>
   </nav>
-  <p class="status"><span class="dot"></span> Phase 0 &amp; 1 done · Gate 0 passed · Phase 2 (teacher) starting · updated 2026-12-23</p>
+  <p class="status"><span class="dot"></span> Wound down 2026-12-30 · goal not reached · write-up in progress · updated 2026-12-30</p>
 </header>
 
 <main>
@@ -49,16 +49,22 @@
 
 <section>
   <h2>Success criteria</h2>
-  <p>Fixed on 2026-12-20, before anything was measured. All are measured on the XPS against Qwen2.5-Coder-0.5B at Q4_K_M.</p>
+  <p>Fixed on 2026-12-20, before anything was measured. All are measured against Qwen2.5-Coder-0.5B at Q4_K_M. The SAFIM bar is the CPU re-run (39.53; the CUDA run gave 39.0), because students were evaluated on CPU.</p>
   <table class="criteria">
     <thead><tr><th>Metric</th><th>Need</th><th>Q4_K_M</th><th>tercel</th></tr></thead>
     <tbody>
-      <tr><td>SAFIM pass@1 (mean of block, control, api)</td><td>≥</td><td>39.0</td><td class="na">–</td></tr>
-      <tr><td>Own-repo FIM exact match</td><td>≥</td><td>24.0</td><td class="na">–</td></tr>
-      <tr><td>Unwanted-suggestion rate, abstain set</td><td>≤</td><td>29.6%</td><td class="na">–</td></tr>
-      <tr><td>Median time to suggestion, llama.vscode</td><td>≤</td><td>2.05 s <span class="est">tercel preset, 8 chunks</span></td><td class="na">–</td></tr>
+      <tr><td>SAFIM pass@1 (mean of block, control, api)</td><td>≥</td><td>39.5</td><td>12.3 <span class="est">best student, 300M tokens, fast subset</span></td></tr>
+      <tr><td>Own-repo FIM exact match</td><td>≥</td><td>24.0</td><td class="na">not run</td></tr>
+      <tr><td>Unwanted-suggestion rate, abstain set</td><td>≤</td><td>29.6%</td><td class="na">not run</td></tr>
+      <tr><td>Median time to suggestion, llama.vscode</td><td>≤</td><td>2.05 s <span class="est">tercel preset, 8 chunks</span></td><td class="na">not run</td></tr>
     </tbody>
   </table>
+</section>
+
+<section>
+  <h2>Outcome</h2>
+  <p>The ternary student did not reach the bar. The repaired distillation recipe took fast SAFIM from 2.7 to 12.3 at 300M tokens, against 42.8 for the teacher. Published ternary conversions reach near-parity only after 10–30B tokens, 25–75× this budget. Changing the loss (reverse KL, temperature, weights) didn't move task accuracy; only tokens and the learning-rate decay did. The project stopped on 2026-12-30 (<a href="https://github.com/NikolaasBender/tercel/blob/main/docs/decisions.md">D056</a>).</p>
+  <p>What did work: an AST-FIM teacher that beats the stock model (+2.9 SAFIM over Q4_K_M on CPU) and stays silent on finished code, a ternary prompt-processing kernel 2.8–3.0× faster than Q4_K_M on the laptop, and an exact ternary export path into llama.cpp.</p>
 </section>
 
 <section>
@@ -68,12 +74,12 @@
     <li><b>Phase 0 · prove the pipeline ✓</b><span>Eval harness (SAFIM, Real-FIM-Eval, own-repo, abstain), baselines (Q4_K_M: SAFIM 39.0, own-repo EM 24.0, 2.05 s to suggestion), laptop latency, llama.cpp graph for Qwen2 with SubLN and ternary weights, an exact per-row int8 path and a VNNI GEMM for prompt processing.</span></li>
     <li><b>Phase 1 · data ✓</b><span>3.5B tokens of AST-masked FIM code from The Stack, formatted exactly like llama-server <code>/infill</code> requests (8 ring chunks), 7% abstain examples, competitive-programming code removed, decontaminated against every eval set.</span></li>
     <li class="gate"><b>Gate 0 ✓</b><span>The ternary student serves <code>/infill</code> on the laptop. Its logits are within 1.78× of PyTorch's own fp32-vs-fp64 KL noise floor (mean KL 0.0027).</span></li>
-    <li class="next"><b>Phase 2 · teacher</b><span>bf16 AST-FIM fine-tune of the 0.5B model, kept only if it beats the stock model on SAFIM.</span></li>
-    <li><b>Phase 3 · student surgery</b><span>BitLinear on q, k, v, o, gate, up, down; SubLN before o_proj and down_proj; ternary codes exported directly.</span></li>
-    <li><b>Phase 4 · distillation</b><span>L = L<sub>CE</sub> + λL<sub>LD</sub> + γL<sub>AD</sub> with chunked losses, over 0.5–1B tokens, with flip-rate tracking.</span></li>
-    <li class="gate"><b>Gate 1</b><span>Student within ~2 SAFIM points of the teacher? Pass → Phase 6. Fail → Phase 5.</span></li>
-    <li class="cond"><b>Phase 5 · warm-up</b> <i>only if Gate 1 fails</i><span>1–2B tokens of ternary next-token training on code, then distill again.</span></li>
-    <li><b>Phase 6 · ship and decide</b><span>TQ2_0 / TQ1_0 GGUF, full eval, a week of daily use in llama.vscode.</span></li>
+    <li><b>Phase 2 · teacher ✓</b><span>bf16 AST-FIM fine-tune of the 0.5B model: +1.95 SAFIM over stock bf16, +2.90 over stock Q4_K_M on CPU. Kept.</span></li>
+    <li><b>Phase 3 · student surgery ✓</b><span>BitLinear on q, k, v, o, gate, up, down; SubLN before o_proj and down_proj; ternary codes exported directly.</span></li>
+    <li><b>Phase 4 · distillation</b><span>L = L<sub>CE</sub> + λL<sub>LD</sub> + γL<sub>AD</sub>. The first full run stopped at 600M by its pre-registered rule. The recipe repair gave 4.5× SAFIM at 300M. Objective variants were a null result.</span></li>
+    <li class="gate"><b>Gate 1 ✗</b><span>Student within ~2 SAFIM points of the teacher? No: 12.3 against 42.8 at 300M tokens.</span></li>
+    <li class="cond"><b>Phase 5 · warm-up</b> <i>not run</i><span>Recipe repair was tried first; the project stopped before a warm-up or a longer run.</span></li>
+    <li><b>Phase 6 · ship and decide</b> <i>not run</i><span>No student qualified for the ship evals.</span></li>
   </ol>
 </section>
 

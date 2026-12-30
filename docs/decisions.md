@@ -824,3 +824,28 @@ Each entry has: **date**, **context**, **decision**, **alternatives considered**
   - Mode-seeking objectives are not pursued further at this scale. The paper reports them as a null result with tight intervals: |Δ| ≤ 0.005 against the ≥ 0.01 bar.
   - [INFERENCE] The remaining levers are tokens and schedule (E24), then on-policy or data changes. Loss shape is the one lever ruled out.
 - **Secondary:** fast SAFIM on ctrl and rkl is running on CPU, for the record only; it doesn't change this decision.
+
+## D056 Nick: wind the project down and write up what we have
+
+- **Date:** 2026-12-30, afternoon (Nick, via form). Context: Main's assessment that the recipe search had stalled. E23 was null. Stable-phase gains were about 0.035 FIM nats per 50M tokens. The best student was 12.25 fast SAFIM against a bar of about 39.5. The literature reaches near-parity only at 10–30B tokens, about 25–75× our budget.
+- **Nick's options:**
+  - stop E24 now;
+  - stop E24 after the decayed 500M point;
+  - keep going with a data-capacity check;
+  - **wind down the whole distillation effort and write up (chosen)**.
+- **Actions:**
+  - **E24 stopped** with `runs/e24/STOP`. The trainer's current segment ends at its 450M save (state + mark), so the run can be resumed without loss. The driver exits before b450. No decayed point beyond 300M exists.
+  - Stale agents cancelled. AbstainCheck had already finished E18; Data2 was idle.
+  - Claims updated:
+    - C01 not met at the budget run.
+    - C02–C04 untested (E12 never ran).
+    - C09 refuted at ≤ 600M tokens.
+    - New: C21 (recipe defects and repair), C22 (CE vs task metric), C23 (objective-shape null), C24 (backend pairing).
+  - Write-up: `paper/report.md`, a technical report assembled from the records.
+  - Grants: the drafts stay in `docs/grants/`, unsubmitted, marked on hold. Submitting is Nick's call.
+- **Left open (not done):**
+  - E12 (ship evals, laptop latency) never ran.
+  - E15 ring 2/32 latency summary and the E17 AVX-512 end-to-end exactness check are blocked on the laptop, offline since 12-23.
+  - E09, E11, E13 and E14 were never run.
+  - The 1B curve (E24) and its 10B decision rule have no data beyond 450M stable.
+  - The open trainer repo (creance) was never split out.

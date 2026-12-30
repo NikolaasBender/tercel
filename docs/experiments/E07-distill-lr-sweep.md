@@ -1,6 +1,6 @@
 # E07: Distillation learning-rate sweep at the last layer (1e-4, 3e-4, 1e-3 on 50M tokens each)
 
-- **Status:** planned. Protocol fixed 2026-12-23 (Distill) before any E07 training; code, configs and driver are ready and dry-run on CPU. Starts when E06 has written `checkpoints/teacher-0.5b-sft` and released the GPU (about 23:00 EST).
+- **Status:** done: lr **1e-4** (D042). FIM val CE at 50M: 5e-5 4.549, 1e-4 4.544, 3e-4 4.807, 1e-3 5.424. Every arm is about 0 on fast SAFIM. Protocol fixed 2026-12-23 (Distill) before any training.
 - **Phase:** 4 ([plan](../plan.md#phase-4-distillation-week-23))
 - **Paper:** distillation recipe (the plan's "publish the sweep configs and logs"); feeds Gate 1 through the full run, and [C14](../../paper/claims.md#c14) through the per-arm parity screen
 
@@ -69,4 +69,4 @@ Not run yet. Tables: `uv run python -m tercel.train.distill_report runs/e07/lr*/
 
 ## Takeaways
 
-Not run yet.
+Results were recorded in [D042](../decisions.md) and the [results log](../results-log.md) (2026-12-24, E07), not on this page: see the status line above. Diagnostic arms at 50M: no-AD 5.13, CE-only 5.22.
